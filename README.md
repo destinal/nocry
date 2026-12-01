@@ -2,22 +2,22 @@
 
 A recovery, backup and firmware-installation tool for Ingenic X2000E-based Creality boards. It replaces Ingenic's Cloner with something safer and easier: everything it loads onto the board runs from RAM, every write is verified, and it cannot send eFuse or secure-boot commands.
 
-**Rescue system on the printer, in one command.** In a root shell on a Nebula Pad family printer (retail Nebula Pad, Ender-3 V3 KE, CR-10 SE, Ender-5 Max; ssh into it while it runs its normal firmware):
+**Rescue system on the printer, in one command.** In a root shell on a Nebula Pad family printer (retail Nebula Pad, Ender-3 V3 KE, CR-10 SE, Ender-5 Max) or a K1 family printer (K1, K1 Max, K1C before 2025, K1 SE); ssh into it while it runs its normal firmware:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/destinal/nocry/main/install.sh | sh
 ```
 
-Then switch the printer off, hold a finger on the screen and switch it on: the rescue system starts, with no computer needed. What the script checks and how to undo it: [below](#rescue-on-the-printer-without-a-computer).
+Then switch the printer off, hold a finger on the screen and switch it on (K1 family: switch it on and touch the screen while the boot logo shows): the rescue system starts, with no computer needed. What the script checks and how to undo it: [below](#rescue-on-the-printer-without-a-computer).
 
-**Status: early.** Most of it has been run on a retail Creality Nebula Pad (and the same board converted to Ender-3 V3 KE firmware and back). On a K1 mainboard the loader, the recovery system and a full backup work; installing K1-family firmware has so far only been tested on image copies of that board. Use it at your own risk and take a backup first.
+**Status: early.** Most of it has been run on a retail Creality Nebula Pad (and the same board converted to Ender-3 V3 KE firmware and back), and on a K1 Max mainboard: the loader, the recovery system, a full backup and a firmware install. Use it at your own risk and take a backup first.
 
 ## Boards
 
 | Family | Printers | Firmware | State |
 |---|---|---|---|
 | Nebula Pad | retail Nebula Pad, Ender-3 V3 KE, CR-10 SE, Ender-5 Max | one per printer type | tested on hardware |
-| K1 | K1, K1 Max, K1C (pre-2025), K1 SE, and others on mainboards `CR4CU220812S10/S11/S12` | one "K1 series" firmware for all of them; the printer type and mainboard fields of the board's identity decide the configuration | loader, recovery, backup tested on a K1 mainboard; installs tested on image copies only |
+| K1 | K1, K1 Max, K1C (pre-2025), K1 SE, and others on mainboards `CR4CU220812S10/S11/S12` | one "K1 series" firmware for all of them; the printer type and mainboard fields of the board's identity decide the configuration | tested on hardware (a K1 Max mainboard): loader, recovery, backup, firmware install; rescue system on the printer |
 | K1 | Ender-3 V3, Ender-3 V3 Plus | "Ender-3 V3 series" firmware | not tried on hardware |
 
 What a firmware supports (which printer types, on which mainboards) is read from the firmware itself, so nocry asks which printer a board is for only when the board and the firmware leave it open. Firmware for the other family is refused. The newer firmware generation for K1 printers with the CFS-C upgrade (`..._ota_X2000E_...img`) can be read and is labelled as such.
@@ -40,13 +40,13 @@ Get the latest pre-release from the [releases page](https://github.com/destinal/
 
 ## Rescue on the printer, without a computer
 
-On a Nebula Pad family printer (retail Nebula Pad, Ender-3 V3 KE, CR-10 SE, Ender-5 Max) running its normal firmware, one command in a root shell on the printer (ssh) installs the nocryboot loader and the rescue system from the newest release:
+On a Nebula Pad family printer (retail Nebula Pad, Ender-3 V3 KE, CR-10 SE, Ender-5 Max) or a K1 family printer (K1, K1 Max, K1C before 2025, K1 SE) running its normal firmware, one command in a root shell on the printer (ssh) installs the nocryboot loader and the rescue system from the newest release:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/destinal/nocry/main/install.sh | sh
 ```
 
-Afterwards: switch the printer off, put a finger on the screen, switch it on, and the rescue system starts (touch interface, Wi-Fi, a web application, flash drives). Without the finger the printer starts as before.
+Afterwards: switch the printer off, put a finger on the screen, switch it on, and the rescue system starts (touch interface, Wi-Fi, a web application, flash drives). Without the finger the printer starts as before. On the K1 family the screen is capacitive and is asked for a moment once the boot logo is up: switch on, then touch the screen while the logo shows (or keep tapping it from power-on).
 
 The script (`install.sh`, readable in a minute) checks the board before it writes anything: the loader on it must be Creality's or an earlier nocryboot, the partitions must be where the new loader looks for them, and the downloads must match the size and SHA-256 GitHub lists for the release. It says what it is about to do and asks. Creality's loader is kept on the board; every write is read back, and a loader that does not read back right is replaced by the one that was there. Firmware, settings and the identity record are not touched. `sh install.sh --check` only looks. To undo it from a computer: `nocry loader --factory --yes` and `nocry rescue --remove`. Take a backup first if you can.
 
@@ -67,7 +67,7 @@ State: tested against images of a Nebula Pad's storage (the result starts the re
 - **Board log**: read the recovery system's kernel log from the window or with `nocry boot-log`.
 - **Rebuild a blank board** from an update file or the list: the bootloader and partition table that update files lack are fetched once from Creality's factory package and checksum-verified.
 - **nocryboot**, an open replacement for the board's boot loader (Advanced, "Boot loader…", or `nocry loader`): built from public source, it does what Creality's does and adds a way out of trouble. If a firmware slot is damaged it starts the other one; if neither can be started it puts the board in USB boot mode by itself, so no BOOT button is needed to repair it. Creality's loader is kept on the board and can be put back. Tested on a Nebula Pad and a K1 mainboard. See [`tools/nocryboot-build`](tools/nocryboot-build/README.md).
-- **nocry-rescue**, recovery without a computer (Nebula Pad, with nocryboot): hold a finger on the screen while switching the board on and a small rescue system starts from the board's own storage, with a touch interface. It joins Wi-Fi or opens its own access point (with a QR code for a phone), installs firmware from the internet or from a USB flash drive, backs up and restores the storage to a flash drive, switches and copies slots, repairs file systems and resets, and can be reached by web pages, and by nocry over the network, adb or SSH once those are turned on at the screen. It is stored where firmware updates and factory resets do not reach (`nocry rescue --install`), and it can update itself and the boot loader from this project's releases. See [`tools/recovery-build`](tools/recovery-build/README.md).
+- **nocry-rescue**, recovery without a computer (Nebula Pad and K1 families, with nocryboot): hold a finger on the screen while switching the board on (K1: touch it while the boot logo shows) and a small rescue system starts from the board's own storage, with a touch interface. It joins Wi-Fi or opens its own access point (with a QR code for a phone), installs firmware from the internet or from a USB flash drive, backs up and restores the storage to a flash drive, switches and copies slots, repairs file systems and resets, and can be reached by web pages, and by nocry over the network, adb or SSH once those are turned on at the screen. It is stored where firmware updates and factory resets do not reach (`nocry rescue --install`), and it can update itself and the boot loader from this project's releases. See [`tools/recovery-build`](tools/recovery-build/README.md).
 - **Firmware on trial** (`nocry slots --set b --try 3`, needs nocryboot): the chosen slot gets a number of starts to come up; if it never does, the board returns to the other slot by itself.
 - **nocry boot logo**: the picture of the first seconds after power-on comes from nocry's own open program instead of Creality's (default when installing firmware on the Nebula Pad family; untick it to keep the Creality logo, or switch later under Advanced, "Boot logo…"). Creality's is kept on the board.
 - **Advanced**: back up, restore or erase a single partition; edit the serial number, MAC address and model; erase the entire storage.

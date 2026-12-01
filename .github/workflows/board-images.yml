@@ -11,6 +11,7 @@ on:
     paths:
       - "tools/burner-build/**"
       - "tools/recovery-build/**"
+      - "tools/adbd/**"
       - "tools/nocryboot-build/**"
       - "tools/rtos-build/**"
       - "tools/splhdr/**"
@@ -63,7 +64,7 @@ jobs:
           mkdir -p dist-images/nocry-rtos
           cp out-rtos/nocry-rtos.bin dist-images/nocry-rtos/nocry-rtos-nebula.bin
           cp out-rtos/nocry-rtos-k1.bin dist-images/nocry-rtos/
-          cp out-recovery/nocry-recovery.uImage out-recovery/nocry-rescue.uImage dist-images/
+          cp out-recovery/nocry-recovery.uImage out-recovery/nocry-rescue.uImage out-recovery/nocry-rescue-k1.uImage dist-images/
           git rev-parse HEAD > dist-images/SOURCE_COMMIT
           (cd dist-images && find . -type f ! -name SHA256SUMS | sort | xargs sha256sum | tee SHA256SUMS)
       - uses: actions/upload-artifact@v4

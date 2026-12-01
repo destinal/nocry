@@ -56,7 +56,7 @@ jobs:
           mkdir -p dist-images/nocry-rtos
           cp out-rtos/nocry-rtos.bin dist-images/nocry-rtos/nocry-rtos-nebula.bin
           cp out-rtos/nocry-rtos-k1.bin dist-images/nocry-rtos/
-          cp out-recovery/nocry-recovery.uImage out-recovery/nocry-rescue.uImage dist-images/
+          cp out-recovery/nocry-recovery.uImage out-recovery/nocry-rescue.uImage out-recovery/nocry-rescue-k1.uImage dist-images/
           (cd dist-images && find . -type f | sort | xargs sha256sum | tee SHA256SUMS)
       - uses: actions/upload-artifact@v4
         with:
@@ -213,6 +213,7 @@ jobs:
           # the rescue image and the loaders as files of their own: what the rescue system's own
           # update check looks for (host/core/src/selfupdate.rs). GitHub lists size and SHA-256 of each.
           cp dl/images/nocry-rescue.uImage out/nocry-rescue-${GITHUB_REF_NAME#v}.uImage
+          cp dl/images/nocry-rescue-k1.uImage out/nocry-rescue-k1-${GITHUB_REF_NAME#v}.uImage
           for f in nebula k1; do
             lv=$(strings dl/images/nocryboot/nocryboot-$f.bin | sed -n 's/^nocryboot-loader \([0-9.]*\) .*/\1/p' | head -1)
             [ -n "$lv" ] || { echo "no version in nocryboot-$f.bin" >&2; exit 1; }

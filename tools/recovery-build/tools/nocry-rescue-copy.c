@@ -4,9 +4,11 @@
  * root file system partition, far behind the end of the system image there; the loader
  * starts it only if the CRCs in its header are right, and this tool checks exactly that.
  *
- *   nocry-rescue-copy check FILE          is FILE such an image?            prints its bytes
- *   nocry-rescue-copy status PART         "yes <bytes> <version>", "damaged" or "no" (the version
- *                                         is what follows "nocry-rescue " in the image's name)
+ *   nocry-rescue-copy check FILE          is FILE such an image?            prints its bytes and family
+ *   nocry-rescue-copy status PART         "yes <bytes> <version> <family>", "damaged" or "no" (the
+ *                                         version is what follows "nocry-rescue " in the image's
+ *                                         name; the family "k1" if the name ends in " k1", else
+ *                                         "nebula": which boards the kernel in it is built for)
  *   nocry-rescue-copy store PART FILE     write FILE into PART's room, read it back
  *   nocry-rescue-copy copy FROM TO        the good copy in partition FROM into partition TO
  *   nocry-rescue-copy erase PART          blank the start of the room
@@ -39,6 +41,14 @@ static uint32_t crc(uint32_t c, const unsigned char *p, size_t n)
 static uint32_t be(const unsigned char *p) { uint32_t v; memcpy(&v, p, 4); return ntohl(v); }
 
 static int die(const char *what) { fprintf(stderr, "nocry-rescue-copy: %s\n", what); return 1; }
+
+/* the board family an image's name says: "nocry-rescue <version>[ <family>]" */
+static const char *family_of(const unsigned char *name32)
+{
+	char n[33];
+	memcpy(n, name32, 32); n[32] = 0;
+	return strstr(n + 12, " k1") ? "k1" : "nebula";
+}
 
 /* the image at `off` of `fd`: its length with the header, 0 if there is none, -1 if damaged */
 static long image_at(int fd, off_t off, off_t room)
@@ -94,9 +104,10 @@ int main(int argc, char **argv)
 	}
 	if (argc == 3 && !strcmp(argv[1], "check")) {
 		if ((fd = open(argv[2], O_RDONLY)) < 0) return die("cannot open the file");
+		unsigned char h[HEAD];
 		len = image_at(fd, 0, IMAGE);
-		if (len <= 0 || len != lseek(fd, 0, SEEK_END)) return die("that is not a nocry rescue image (or it is damaged)");
-		printf("%ld\n", len);
+		if (len <= 0 || len != lseek(fd, 0, SEEK_END) || pread(fd, h, HEAD, 0) != HEAD) return die("that is not a nocry rescue image (or it is damaged)");
+		printf("%ld %s\n", len, family_of(h + 32));
 		return 0;
 	}
 	if (argc < 3 || (fd = open(argv[2], strcmp(argv[1], "status") && strcmp(argv[1], "keep-get") && strcmp(argv[1], "copy") ? O_RDWR : O_RDONLY)) < 0)
@@ -105,11 +116,12 @@ int main(int argc, char **argv)
 	if (argc == 3 && !strcmp(argv[1], "status")) {
 		len = room < 0 ? 0 : image_at(fd, room, IMAGE);
 		if (len > 0) {
-			char name[33] = "", *v = name + 12;
-			if (pread(fd, name, 32, room + 32) != 32) name[0] = 0;
+			char name[33] = "", *v = name + 12; const char *fam;
+			if (pread(fd, name, 32, room + 32) != 32) memset(name, 0, sizeof name);
+			fam = family_of((unsigned char *)name);
 			while (*v == ' ') v++;
 			for (i = 0; v[i]; i++) if (!((v[i] >= '0' && v[i] <= '9') || (v[i] >= 'a' && v[i] <= 'z') || v[i] == '.' || v[i] == '-')) { v[i] = 0; break; }
-			printf("yes %ld %s\n", len, v);
+			printf("yes %ld %s %s\n", len, *v ? v : "0", fam);
 		} else puts(len ? "damaged" : "no");
 		return 0;
 	}

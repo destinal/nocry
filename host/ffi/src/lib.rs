@@ -749,7 +749,7 @@ pub extern "C" fn nocry_boot_log_json() -> *mut c_char {
 }
 
 /// The rescue image stored on the board. `action`: 0 = report, 1 = install (`image` NULL:
-/// nocry-rescue.uImage among the board images), 2 = remove.
+/// nocry-rescue.uImage, or nocry-rescue-k1.uImage for a K1-family board, among the board images), 2 = remove.
 /// {"ok":true,"stored":"yes|damaged|no","copies":N,"loader_old":bool,"image":"what action 1 would install, or empty"}
 /// # Safety
 /// `image` must be NULL or a valid NUL-terminated path.

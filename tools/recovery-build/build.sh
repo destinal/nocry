@@ -109,7 +109,8 @@ cp "$WORK/kout/nocry-recovery.uImage" "$OUT/"
 if [ "${RESCUE:-0}" = 1 ]; then
   # the version of the program this image is built with: in the image's name, for the update check
   RESCUE_VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' "$REPO/host/Cargo.toml" | head -1)
-  [ -n "$RESCUE_VERSION" ] && [ ${#RESCUE_VERSION} -le 18 ] || { echo "no usable version in host/Cargo.toml" >&2; exit 1; }
+  # (the image's name has 32 bytes: "nocry-rescue VERSION k1")
+  [ -n "$RESCUE_VERSION" ] && [ ${#RESCUE_VERSION} -le 16 ] || { echo "no usable version in host/Cargo.toml" >&2; exit 1; }
   cat "$HERE/buildroot.defconfig" "$HERE/buildroot-rescue.fragment" > "$WORK/buildroot/configs/nocry_rescue_defconfig"
   if ! cmp -s "$WORK/buildroot/configs/nocry_rescue_defconfig" "$WORK/buildroot/.nocry-rescue-defconfig-built" 2>/dev/null && [ -d "$WORK/buildroot/output-rescue" ]; then
     echo "rescue defconfig changed: clean Buildroot build (~15 min)"
@@ -118,20 +119,26 @@ if [ "${RESCUE:-0}" = 1 ]; then
   run "cd /br && make -s O=/br/output-rescue NOCRY_RECOVERY=/nocry nocry_rescue_defconfig && make O=/br/output-rescue NOCRY_RECOVERY=/nocry -j\$(nproc) > /w/buildroot-rescue-build.log 2>&1" \
     || { tail -30 "$WORK/buildroot-rescue-build.log"; exit 1; }
   cp "$WORK/buildroot/configs/nocry_rescue_defconfig" "$WORK/buildroot/.nocry-rescue-defconfig-built"
-  run "set -e; mkdir -p kout-rescue
-    make -s -C linux ARCH=mips CROSS_COMPILE=mipsel-linux-gnu- O=/w/kout-rescue k1_defconfig
-    KSRC=/w/linux KOUT=/w/kout-rescue sh /nocry/kernel-config.sh /br/output-rescue/images/rootfs.cpio rescue
-    make -s -C linux ARCH=mips CROSS_COMPILE=mipsel-linux-gnu- O=/w/kout-rescue olddefconfig
-    make -C linux ARCH=mips CROSS_COMPILE=mipsel-linux-gnu- O=/w/kout-rescue -j\$(nproc) vmlinuz > /w/kernel-rescue-build.log 2>&1
-    cd kout-rescue
-    # a kernel that unpacks itself (as the firmware's own kernels do): nocryboot's first stage
-    # starts it straight from the eMMC and cannot unpack anything. The name is what that
-    # stage looks for ("nocry-rescue", then the version, which the update check reads); load
-    # and start address are where the unpacker was linked.
-    mipsel-linux-gnu-objcopy -O binary -R .comment -R .note -R .reginfo vmlinuz vmlinuz.bin
-    entry=\$(mipsel-linux-gnu-readelf -h vmlinuz | awk '/Entry point/{print \$4}')
-    mkimage -A mips -O linux -T kernel -C none -a \$entry -e \$entry -n 'nocry-rescue $RESCUE_VERSION' -d vmlinuz.bin nocry-rescue.uImage >/dev/null" \
-    || { grep -n 'error\|Error' "$WORK/kernel-rescue-build.log" | head -30; tail -15 "$WORK/kernel-rescue-build.log"; exit 1; }
-  cp "$WORK/kout-rescue/nocry-rescue.uImage" "$OUT/"
+  # one kernel per board family, the same initramfs: nocry-rescue.uImage (Nebula Pad family),
+  # nocry-rescue-k1.uImage (K1 family; " k1" at the end of its name)
+  for fam in nebula k1; do
+    if [ $fam = k1 ]; then ko=kout-rescue-k1; kc=rescue-k1; img=nocry-rescue-k1.uImage; tag=" k1"
+    else ko=kout-rescue; kc=rescue; img=nocry-rescue.uImage; tag=; fi
+    run "set -e; mkdir -p $ko
+      make -s -C linux ARCH=mips CROSS_COMPILE=mipsel-linux-gnu- O=/w/$ko k1_defconfig
+      KSRC=/w/linux KOUT=/w/$ko sh /nocry/kernel-config.sh /br/output-rescue/images/rootfs.cpio $kc
+      make -s -C linux ARCH=mips CROSS_COMPILE=mipsel-linux-gnu- O=/w/$ko olddefconfig
+      make -C linux ARCH=mips CROSS_COMPILE=mipsel-linux-gnu- O=/w/$ko -j\$(nproc) vmlinuz > /w/kernel-$kc-build.log 2>&1
+      cd $ko
+      # a kernel that unpacks itself (as the firmware's own kernels do): nocryboot's first stage
+      # starts it straight from the eMMC and cannot unpack anything. The name is what that
+      # stage looks for (\"nocry-rescue\", then the version, which the update check reads, then
+      # the family for any but the Nebula); load and start address are where the unpacker was linked.
+      mipsel-linux-gnu-objcopy -O binary -R .comment -R .note -R .reginfo vmlinuz vmlinuz.bin
+      entry=\$(mipsel-linux-gnu-readelf -h vmlinuz | awk '/Entry point/{print \$4}')
+      mkimage -A mips -O linux -T kernel -C none -a \$entry -e \$entry -n 'nocry-rescue $RESCUE_VERSION$tag' -d vmlinuz.bin $img >/dev/null" \
+      || { grep -n 'error\|Error' "$WORK/kernel-$kc-build.log" | head -30; tail -15 "$WORK/kernel-$kc-build.log"; exit 1; }
+    cp "$WORK/$ko/$img" "$OUT/"
+  done
 fi
 cd "$OUT" && ls -l nocry-recovery.uImage && sha256 nocry-recovery.uImage

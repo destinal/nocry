@@ -1,26 +1,32 @@
 # To do
 
 Open work on nocry, newest state first. Checked items are removed after a while; the history is in git.
-Last updated: 2026-11-27.
+Last updated: 2026-12-01.
 
 ## Needs a board in USB boot mode (minutes each)
 
-- [ ] **K1 test board: update the loader with the installer.** It carries a hand-installed pre-0.1 nocryboot and no kept factory copy: `nocry loader --install --file backups/k1-first3M-before-nocryboot.bin --yes`.
 - [ ] **Nebula test board: fill slot B** ("Copy slot A to slot B"). Empty since the last full erase, so nocryboot has nothing to fall back to and a trial cannot be armed.
 - [ ] **Go back to Creality's boot logo once on hardware** (`nocry logo --firmware`). Only run on a disk image so far.
 - [ ] **GUI paths on hardware:** the Install firmware tick box for the boot logo, and Advanced > Boot logo. Only the command line was used on a board.
 - [ ] **Whole-slot fallback and count of starts on the Nebula.** Exercised on the K1 only.
 - [ ] **ESC at the serial console** opens nocryboot's door: emulator only.
 
+## K1 rescue system (written 2026-12-01 from best guesses; nothing of it has run on a K1 yet)
+
+- [ ] **nocryboot 0.6 on the K1 board** (`nocry loader --install --yes`, needs the owner's OK): untouched starts still come up (1.5 s later than 0.5); with the screen touched while the boot logo shows the rescue system starts. Which touch chip the board has and at which address (GT9xx 0x5d/0x14 or TLSC6x 0x2e): the serial console says nothing about it yet, `nocry-ui` logs it in the rescue system. If a finger held from power-on is not seen, tapping should be.
+- [ ] **`nocry-rescue-k1.uImage` from RAM first** (`nocry recovery --image tools/recovery-build/out/nocry-rescue-k1.uImage`): panel found and lit (creality_lcd driver, `dmesg | grep LCD`), touch position right way round (else calibrate: hold 10 s), Wi-Fi (AP6212 with the K1's pins: power PA1, enable PE2, wake PD5). Then store it (`nocry rescue --install`) and start it by touch.
+- [ ] **`install.sh` on a K1** (`sh install.sh --check` first): K1 layout (rootfs2 at 327 MiB), `nocry-rescue-k1-*.uImage` from a release that has it (none yet).
+- [ ] **USB flash drives in the K1 rescue system:** not done; the board stays a USB device (no Micro-USB power pin known, the A sockets' 5 V are PA14/PA16 in k1-debian's device tree).
+
 ## Waiting for the replacement K1 screen
 
 - [ ] **Real K1 panels with nocry-rtos:** detection of the four 480x800 panels is untested. When it works, set the K1 family to "proven" so the nocry picture becomes its default too (`picture_proven` in `host/core/src/session.rs`).
 - [ ] **K1 test board slot B:** still holds a test build with a shifted picture (Nebula-screen experiment); give it the proper K1 image.
-- [ ] **K1-family firmware install on hardware.** Tested on disk images only.
+- [ ] **K1-family firmware install on hardware.** 2026-12-01 on the K1 Max board: nocryboot 0.5 installed with the installer (factory loader kept), 1.3.5.22 installed into slot A with `--other-slot` and verified, slot A put on trial for 3 starts. Left: read whether the trial passed (`nocry slots`), then a repair-in-place install.
 
 ## Other hardware checks
 
-- [ ] **nocry-adbd on a board** (`tools/adbd`, replaces Android 4.2 adbd in both images since 2026-11-30). USB was only tested against a stand-in for the kernel. Work through `tools/adbd/docs/usb-test.md` on the Nebula Pad: first bind, `adb devices` / shell / push / pull, pulling the cable, unbind and bind (role change, `S30nocry-usb refbd`). Then: drop the `sleep 2` in `refbd`, and decide whether `nocry-relay` gives way to the daemon's `--listen-file`. `adb reboot bootloader` could become the rescue system's way into USB boot mode (`--reboot-cmd`).
+- [ ] **nocry-adbd on a board** (`tools/adbd`, replaces Android 4.2 adbd in both images since 2026-11-30). First run on a K1 Max board in the recovery system (2026-12-01): bind and connect 2.5 s after boot, `adb devices`, exit status, an 8 MB push and pull with equal SHA-256. Not yet: the cable, unbind and bind. Work through `tools/adbd/docs/usb-test.md` on the Nebula Pad: first bind, `adb devices` / shell / push / pull, pulling the cable, unbind and bind (role change, `S30nocry-usb refbd`). Then: drop the `sleep 2` in `refbd`, and decide whether `nocry-relay` gives way to the daemon's `--listen-file`. `adb reboot bootloader` could become the rescue system's way into USB boot mode (`--reboot-cmd`).
 - [ ] **Windows driver setup against a real board.** Never tested.
 - [ ] **Photo of the Nebula Pad's BOOT/RESET buttons** for the USB boot help (only a K1 schematic exists).
 

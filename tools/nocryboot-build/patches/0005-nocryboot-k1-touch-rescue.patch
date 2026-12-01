@@ -1,0 +1,213 @@
+nocryboot: the rescue system on the K1 family too (capacitive touch screen)
+
+The K1 build now has what the Nebula Pad build got in 0004: the rescue system, stored in the
+last 50 MiB of each root file system partition (300 MiB each on the K1), is started when the
+screen is touched at power-on, and by itself when no slot can start. The K1's touch chip is
+capacitive: a Goodix GT9xx (0x5d or 0x14) or a TLSC6x (0x2e) on the same pins as the Nebula's
+NS2009 (I2C4, PC25/PC26). It is asked for 1.5 s once the boot picture is up (a capacitive chip
+may not report a finger that was on the glass while it started, so a single reading at power-on
+would not do); three readings in a row with a finger count. No chip answering within 400 ms:
+no wait. The Nebula build is unchanged but for the shared I2C helpers, which now also wait for
+a chip that holds the clock low. Written from the data sheets and Creality's drivers; not yet
+run on a K1 board. Version 0.6.
+---
+diff --git a/common/spl/spl_jzsdhci.c b/common/spl/spl_jzsdhci.c
+index 3e68714..32ee7b6 100644
+--- a/common/spl/spl_jzsdhci.c
++++ b/common/spl/spl_jzsdhci.c
+@@ -2307,7 +2307,7 @@ static char *nocryboot_load(void)
+ 	if (nocryboot_read_head(CONFIG_SPL_OTA_NAME, (u32 *)buf) &&
+ 	    !strncmp("ota:"CONFIG_SPL_OS_NAME2, buf, strlen("ota:"CONFIG_SPL_OS_NAME2)))
+ 		slot = 1;
+-#ifdef CONFIG_NOCRYBOOT_TOUCH
++#if defined(CONFIG_NOCRYBOOT_TOUCH) && !defined(CONFIG_NOCRYBOOT_TOUCH_AFTER_PICTURE)
+ 	/* the screen held at power-on asks for the rescue system */
+ 	if (nocryboot_touch_held()) {
+ 		nocryboot_rescue(slot);
+@@ -2349,6 +2349,17 @@ static char *nocryboot_load(void)
+ 	flush_cache_all();
+ 	mmc_rtos_load_rtosdata_partition(&rtos_header);
+ 	start_second_cpu();
++#ifdef CONFIG_NOCRYBOOT_TOUCH_AFTER_PICTURE
++	/*
++	 * K1 family: the screen touched while the boot picture shows asks for the rescue system.
++	 * Asked only now, with the picture up (start_second_cpu waits for it): the check takes a
++	 * while on these capacitive screens, and the panel is then set up for the rescue system too.
++	 */
++	if (nocryboot_touch_held()) {
++		nocryboot_rescue(slot);
++		puts("nocryboot: screen touched, but no rescue system\n");
++	}
++#endif
+ 
+ 	spl_get_built_in_gpt_partition(slot ? CONFIG_SPL_OS_NAME2 : CONFIG_SPL_OS_NAME, &sector, NULL);
+ 	mmc_load_image_raw(sector, slot ? CONFIG_SPL_OS_NAME2 : CONFIG_SPL_OS_NAME);
+diff --git a/common/spl/spl_nocryboot.c b/common/spl/spl_nocryboot.c
+index 9f04761..ac09631 100644
+--- a/common/spl/spl_nocryboot.c
++++ b/common/spl/spl_nocryboot.c
+@@ -40,18 +40,22 @@ void nocryboot_usb_boot_mode(const char *why)
+ 
+ #ifdef CONFIG_NOCRYBOOT_TOUCH
+ /*
+- * Is the screen being pressed?  One pressure reading of the NS2009 touch chip, the I2C
+- * bus bit-banged on the two pins as open-drain lines (driven low or released to the
+- * pull-ups).  Not pressed reads 0, a finger about 2200 of 4095; a chip that does not answer
+- * counts as not pressed.  Three readings 20 ms apart must agree, so noise cannot open it.
++ * Is the screen being pressed?  Both families have their touch chip on I2C4, pins PC25
++ * (clock) and PC26 (data); the bus is bit-banged here as open-drain lines (driven low or
++ * released to the pull-ups).  A chip that does not answer counts as not pressed.
+  */
+ #define GPC		0xb0010200
+ #define T_SCL		(1 << 25)
+ #define T_SDA		(1 << 26)
+ static void t_pin(u32 pin, int high)	/* PAT1 set = input (released), clear = output low */
+ {
++	int n;
++
+ 	writel(pin, GPC + (high ? 0x34 : 0x38));
+ 	udelay(5);
++	/* a chip may hold the clock low a while (clock stretching): wait for it, 1 ms at most */
++	for (n = 0; pin == T_SCL && high && n < 1000 && !(readl(GPC) & T_SCL); n++)
++		udelay(1);
+ }
+ static u32 t_xfer(u32 out)		/* nine bits out (1 = released), nine bits back */
+ {
+@@ -69,14 +73,24 @@ static u32 t_xfer(u32 out)		/* nine bits out (1 = released), nine bits back */
+ static void t_start(void) { t_pin(T_SDA, 1); t_pin(T_SCL, 1); t_pin(T_SDA, 0); t_pin(T_SCL, 0); }
+ static void t_stop(void) { t_pin(T_SDA, 0); t_pin(T_SCL, 1); t_pin(T_SDA, 1); }
+ 
++static void t_setup(void)
++{
++	writel(T_SCL | T_SDA, GPC + 0x18);	/* not interrupts */
++	writel(T_SCL | T_SDA, GPC + 0x24);	/* plain GPIO */
++	writel(T_SCL | T_SDA, GPC + 0x48);	/* when driven: low */
++}
++
++#if defined(CONFIG_NOCRYBOOT_NEBULA)
++/*
++ * The Nebula Pad: an NS2009 (resistive) at 0x48.  One pressure reading: not pressed reads 0,
++ * a finger about 2200 of 4095.  Three readings 20 ms apart must agree, so noise cannot open it.
++ */
+ int nocryboot_touch_held(void)
+ {
+ 	u32 a, b, nak;
+ 	int n;
+ 
+-	writel(T_SCL | T_SDA, GPC + 0x18);	/* not interrupts */
+-	writel(T_SCL | T_SDA, GPC + 0x24);	/* plain GPIO */
+-	writel(T_SCL | T_SDA, GPC + 0x48);	/* when driven: low */
++	t_setup();
+ 	for (n = 0; n < 3; n++) {
+ 		t_start();
+ 		nak = t_xfer(0x90 << 1 | 1) & 1;		/* address 0x48, write */
+@@ -94,6 +108,85 @@ int nocryboot_touch_held(void)
+ 	}
+ 	return 1;
+ }
++#else
++/*
++ * The K1 family: a capacitive chip, a Goodix GT9xx (at 0x5d or 0x14, whichever its last reset
++ * chose) or on some boards a TLSC6x (0x2e).  It is not reset here; it starts by itself at
++ * power-on.  A capacitive chip takes a finger that is already on the glass while it starts
++ * for part of the empty screen and may not report it, so the screen is not asked once, as on
++ * the Nebula Pad, but for TOUCH_WINDOW_MS while the boot picture shows: touching the screen
++ * then (or tapping it from power-on) is what counts.  Three readings in a row, 20 ms apart,
++ * with a finger on the glass count as held.  If no chip has answered after 400 ms, nothing
++ * is waited for.  Untested on a board: written from the chips' data sheets and Creality's
++ * drivers (gt9xx_touch.sh, tlsc6x.sh).
++ */
++#define TOUCH_WINDOW_MS	1500
++
++/* one register: 0 and *v, or -1 if nobody answers */
++static int t_read(u32 addr, int reg16, u32 reg, u8 *v)
++{
++	u32 nak;
++
++	t_start();
++	nak = t_xfer(addr << 2 | 1) & 1;			/* address, write */
++	if (reg16)
++		nak |= t_xfer((reg >> 8) << 1 | 1) & 1;
++	nak |= t_xfer((reg & 0xff) << 1 | 1) & 1;
++	t_start();						/* repeated start */
++	nak |= t_xfer((addr << 1 | 1) << 1 | 1) & 1;		/* address, read */
++	*v = t_xfer(0x1ff) >> 1;				/* one byte, the last */
++	t_stop();
++	return nak ? -1 : 0;
++}
++
++/* 1: a finger on the glass, 0: none, -1: nothing new, -2: no chip answers */
++static int t_touch(void)
++{
++	static const u8 gt[2] = { 0x5d, 0x14 };
++	u8 v;
++	int i, n;
++
++	for (i = 0; i < 2; i++) {
++		if (t_read(gt[i], 1, 0x814e, &v))
++			continue;
++		if (!(v & 0x80))
++			return -1;		/* no new frame since the last reading */
++		t_start();			/* frame read: status back to 0 for the next one */
++		t_xfer(gt[i] << 2 | 1);
++		t_xfer(0x81 << 1 | 1);
++		t_xfer(0x4e << 1 | 1);
++		t_xfer(0 << 1 | 1);
++		t_stop();
++		n = v & 0x0f;
++		return n >= 1 && n <= 10;
++	}
++	if (!t_read(0x2e, 0, 0x02, &v)) {	/* TLSC6x: number of touch points */
++		n = v & 0x0f;
++		return n >= 1 && n <= 5;
++	}
++	return -2;
++}
++
++int nocryboot_touch_held(void)
++{
++	int ms, n = 0, t, seen = 0;
++
++	t_setup();
++	for (ms = 0; ms < TOUCH_WINDOW_MS; ms += 20) {
++		t = t_touch();
++		if (t > -2)
++			seen = 1;
++		else if (!seen && ms >= 400)
++			return 0;
++		if (t == 1 && ++n >= 3)
++			return 1;
++		if (t == 0)
++			n = 0;
++		udelay(20000);
++	}
++	return 0;
++}
++#endif
+ #endif
+ 
+ /*
+diff --git a/include/configs/nocryboot.h b/include/configs/nocryboot.h
+index c3b4b2c..0dccf4d 100644
+--- a/include/configs/nocryboot.h
++++ b/include/configs/nocryboot.h
+@@ -21,7 +21,7 @@
+ #ifdef CONFIG_NOCRYBOOT_DOOR_TEST
+ #define NOCRYBOOT_VERSION	"0.1-doortest"	/* never installed: it only opens the door */
+ #else
+-#define NOCRYBOOT_VERSION	"0.5"
++#define NOCRYBOOT_VERSION	"0.6"
+ #endif
+ 
+ #define CONFIG_ROOTFS_SQUASHFS
+@@ -43,6 +43,10 @@
+ #elif defined(CONFIG_NOCRYBOOT_K1)
+ #define CONFIG_SYS_UART_INDEX		2
+ #define NOCRYBOOT_FAMILY		"k1"
++/* the K1's touch chip (GT9xx or TLSC6x, capacitive, on PC25 clock, PC26 data): screen
++   touched while the boot picture shows = rescue */
++#define CONFIG_NOCRYBOOT_TOUCH
++#define CONFIG_NOCRYBOOT_TOUCH_AFTER_PICTURE
+ #else
+ #error "nocryboot: choose NOCRYBOOT_NEBULA or NOCRYBOOT_K1"
+ #endif

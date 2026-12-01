@@ -898,11 +898,11 @@ public:
                     QString msg = tr("Rescue image installed and verified (%1 of 2 copies).").arg(n);
                     if (n < 2)
                         msg += tr("\n\nOne slot has no room for a copy: its firmware image extends into the last 50 MiB of the rootfs partition.");
-                    msg += tr("\n\nTo start it, hold a finger on the screen while switching the board on.");
+                    msg += tr("\n\nTo start it, hold a finger on the screen while switching the board on (K1 family: touch the screen while the boot logo shows).");
                     msg += o.value("loader_old").toBool()
-                        ? tr("\n\nThe boot loader on this board is older than nocryboot 0.4 and does not look where the rescue image is stored. "
+                        ? tr("\n\nThe boot loader on this board is too old to start the rescue image (Nebula Pad family: older than nocryboot 0.4; K1 family: older than 0.6). "
                              "Update it: Advanced > Boot loader… > Update nocryboot…")
-                        : tr("\n\nThis requires nocryboot 0.4 or later as the boot loader (Advanced > Boot loader…).");
+                        : tr("\n\nThis requires nocryboot as the boot loader, 0.4 or later (K1 family: 0.6 or later; Advanced > Boot loader…).");
                     return msg;
                 });
             return;
@@ -950,18 +950,19 @@ public:
         QDialog d(this);
         d.setWindowTitle(tr("Rescue System"));
         auto *v = new QVBoxLayout(&d);
-        auto *intro = new QLabel(tr("The rescue image is a recovery system stored on the board itself (Nebula Pad family). It is started by holding a finger on the screen "
-                                    "at power-on and needs nocryboot 0.4 or later as the boot loader. The board can then be repaired from its touchscreen or over the network, without USB."));
+        auto *intro = new QLabel(tr("The rescue image is a recovery system stored on the board itself. It is started by holding a finger on the screen at power-on "
+                                    "(Nebula Pad family, nocryboot 0.4 or later as the boot loader) or by touching the screen while the boot logo shows (K1 family, nocryboot 0.6 or later). "
+                                    "The board can then be repaired from its touchscreen or over the network, without USB."));
         intro->setWordWrap(true);
         intro->setMinimumWidth(560);
         v->setSizeConstraint(QLayout::SetMinimumSize);
         v->addWidget(intro);
         auto *f = new QFormLayout;
         f->addRow(tr("Rescue image on the board:"), new QLabel(rescueText(o)));
-        f->addRow(tr("Available:"), new QLabel(image.isEmpty() ? tr("no nocry-rescue.uImage among the board images; Install asks for a file") : QDir::toNativeSeparators(image)));
+        f->addRow(tr("Available:"), new QLabel(image.isEmpty() ? tr("no rescue image for this board among the board images; Install asks for a file") : QDir::toNativeSeparators(image)));
         v->addLayout(f);
         if (o.value("loader_old").toBool()) {
-            auto *l = new QLabel(tr("The boot loader on this board is older than nocryboot 0.4 and does not look where the rescue image is stored. Update it: Boot loader… > Update nocryboot…"));
+            auto *l = new QLabel(tr("The boot loader on this board is too old to start the rescue image (Nebula Pad family: older than nocryboot 0.4; K1 family: older than 0.6). Update it: Boot loader… > Update nocryboot…"));
             l->setWordWrap(true);
             v->addWidget(l);
         }

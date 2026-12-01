@@ -80,15 +80,17 @@ enum BoardCmd {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// The rescue image stored on the board (Nebula Pad, with the nocryboot loader 0.2 or
-    /// later): hold the screen at power-on to boot it, no computer needed. Without
-    /// options: show whether it is installed. --install installs it, --remove removes it
+    /// The rescue image stored on the board (needs the nocryboot loader: 0.4 or later on the Nebula
+    /// Pad family, 0.6 or later on the K1 family): hold the screen at power-on, or on a K1 touch it
+    /// while the boot picture shows, to boot it, no computer needed. Without options: show whether
+    /// it is installed. --install installs it, --remove removes it
     Rescue {
         #[arg(long, conflicts_with = "remove")]
         install: bool,
         #[arg(long)]
         remove: bool,
-        /// the rescue image to install (default: nocry-rescue.uImage among the board images)
+        /// the rescue image to install (default: nocry-rescue.uImage, or nocry-rescue-k1.uImage for a
+        /// K1-family board, among the board images)
         #[arg(long)]
         image: Option<PathBuf>,
     },
@@ -690,11 +692,12 @@ fn main() -> Result<()> {
                     println!("one slot has no room for a copy: its system image reaches into the last 50 MiB of the partition");
                 }
                 println!("to boot it: have a finger on the screen while switching the board on");
+                println!("(K1 family: touch the screen while the boot logo shows)");
                 if s::rescue_loader_old()? {
-                    println!("NOTE: the boot loader on this board is older than nocryboot 0.4 and does not look where");
-                    println!("the rescue image is kept now. Update it: nocry loader --install --yes");
+                    println!("NOTE: the boot loader on this board is too old to start the rescue image from where it is");
+                    println!("kept now. Update it: nocry loader --install --yes");
                 } else {
-                    println!("(that needs the nocryboot loader 0.4 or later: see `nocry loader`)");
+                    println!("(that needs the nocryboot loader, 0.4 or later; K1 family 0.6 or later: see `nocry loader`)");
                 }
             } else if remove {
                 s::rescue_remove()?;
@@ -921,6 +924,9 @@ fn main() -> Result<()> {
                     println!("release={}", o.version);
                     if let Some(a) = &o.rescue {
                         println!("rescue_url={}\nrescue_sha256={}\nrescue_bytes={}", a.url, a.sha256, a.size);
+                    }
+                    if let Some(a) = &o.rescue_k1 {
+                        println!("rescue_k1_url={}\nrescue_k1_sha256={}\nrescue_k1_bytes={}", a.url, a.sha256, a.size);
                     }
                     for (family, version, a) in &o.loaders {
                         println!("loader_{family}_version={version}\nloader_{family}_url={}\nloader_{family}_sha256={}\nloader_{family}_bytes={}", a.url, a.sha256, a.size);

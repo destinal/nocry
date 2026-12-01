@@ -4,7 +4,7 @@
 //! `nocry self-update fetch` downloads one of its files and checks it.
 //!
 //! A release carries them as files of their own:
-//!   nocry-rescue-<release version>.uImage
+//!   nocry-rescue-<release version>.uImage (Nebula Pad family), nocry-rescue-k1-<release version>.uImage
 //!   nocryboot-nebula-<loader version>.bin, nocryboot-k1-<loader version>.bin
 //! Size and SHA-256 of each come from GitHub's own list of the release's files, not from the
 //! release's text, and a file is only handed on when both match what was downloaded.
@@ -31,7 +31,10 @@ pub struct Asset {
 pub struct Offer {
     /// the release's version, e.g. "0.2.0-beta.2"
     pub version: String,
+    /// the rescue image for the Nebula Pad family
     pub rescue: Option<Asset>,
+    /// the rescue image for the K1 family
+    pub rescue_k1: Option<Asset>,
     /// (family, loader version, file): family is "nebula" or "k1"
     pub loaders: Vec<(String, String, Asset)>,
 }
@@ -79,7 +82,7 @@ pub fn from_releases(v: &Value) -> Option<Offer> {
             continue; // "board-images" and the like are not releases of the program
         }
         let version = tag[1..].to_string();
-        let mut offer = Offer { version: version.clone(), rescue: None, loaders: vec![] };
+        let mut offer = Offer { version: version.clone(), rescue: None, rescue_k1: None, loaders: vec![] };
         for a in r.get("assets").and_then(|a| a.as_array()).map(|a| a.as_slice()).unwrap_or_default() {
             let (name, url) = (s(a, "name"), s(a, "browser_download_url"));
             let sha256 = s(a, "digest").trim_start_matches("sha256:").to_lowercase();
@@ -90,6 +93,8 @@ pub fn from_releases(v: &Value) -> Option<Offer> {
             let asset = Asset { name: name.to_string(), url: url.to_string(), sha256, size };
             if name == format!("nocry-rescue-{version}.uImage") {
                 offer.rescue = Some(asset);
+            } else if name == format!("nocry-rescue-k1-{version}.uImage") {
+                offer.rescue_k1 = Some(asset);
             } else if let Some(rest) = name.strip_prefix("nocryboot-").and_then(|n| n.strip_suffix(".bin")) {
                 // nocryboot-<family>-<version>.bin; a loader is exactly 24 KiB
                 if let Some((family, lv)) = rest.split_once('-') {
@@ -99,7 +104,7 @@ pub fn from_releases(v: &Value) -> Option<Offer> {
                 }
             }
         }
-        if offer.rescue.is_none() && offer.loaders.is_empty() {
+        if offer.rescue.is_none() && offer.rescue_k1.is_none() && offer.loaders.is_empty() {
             continue;
         }
         if best.as_ref().map_or(true, |b| version_key(&offer.version) > version_key(&b.version)) {
@@ -210,6 +215,7 @@ mod tests {
             {"tag_name": "v0.2.0-beta.1", "draft": false, "prerelease": true, "assets": [asset("nocry-rescue-0.2.0-beta.1.uImage", 5, &d, "v0.2.0-beta.1")]},
             {"tag_name": "v0.2.0-beta.2", "draft": false, "prerelease": true, "assets": [
                 asset("nocry-rescue-0.2.0-beta.2.uImage", 18000000, &d, "v0.2.0-beta.2"),
+                asset("nocry-rescue-k1-0.2.0-beta.2.uImage", 18500000, &d, "v0.2.0-beta.2"),
                 asset("nocryboot-nebula-0.4.bin", 24576, &d, "v0.2.0-beta.2"),
                 asset("nocryboot-k1-0.4.bin", 24576, &d, "v0.2.0-beta.2"),
                 asset("nocryboot-nebula-0.5.bin", 24000, &d, "v0.2.0-beta.2"),      // not a loader's size
@@ -220,6 +226,7 @@ mod tests {
         let o = from_releases(&v).unwrap();
         assert_eq!(o.version, "0.2.0-beta.2");
         assert_eq!(o.rescue.as_ref().unwrap().size, 18000000);
+        assert_eq!(o.rescue_k1.as_ref().unwrap().size, 18500000);
         assert_eq!(o.loaders.iter().map(|l| (l.0.as_str(), l.1.as_str())).collect::<Vec<_>>(), vec![("nebula", "0.4"), ("k1", "0.4")]);
         assert!(from_releases(&json!([])).is_none());
     }

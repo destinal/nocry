@@ -6,12 +6,13 @@
 #
 #     curl -fsSL https://raw.githubusercontent.com/destinal/nocry/main/install.sh | sh
 #
-# Afterwards: switch the printer off, put a finger on the screen, switch it on. The rescue
-# system starts instead of the firmware. Without the finger everything starts as before.
+# Afterwards: switch the printer off, put a finger on the screen, switch it on (K1 family:
+# switch it on, then touch the screen while the boot logo shows). The rescue system starts
+# instead of the firmware. Without the finger everything starts as before.
 #
 # For Creality's Nebula Pad family (retail Nebula Pad, Ender-3 V3 KE, CR-10 SE, Ender-5 Max)
-# running its normal firmware. Other boards are refused: the K1 family's screen cannot start
-# the rescue system yet.
+# and K1 family (K1, K1 Max, K1C before 2025, K1 SE, Ender-3 V3 ...) running their normal
+# firmware. On the K1 family the touch start is untested on a board so far.
 #
 # What it does, and what it checks before it writes anything:
 #   1. The board: the loader on it is Creality's or an earlier nocryboot, built for this board
@@ -93,7 +94,11 @@ case "$NOW_KIND" in
   *) die "the boot loader on this board is neither Creality's nor nocryboot. This script does not replace loaders it does not know" ;;
 esac
 case "$NOW_VER" in *doortest*) die "the loader on this board is a test build" ;; esac
-[ "$FAMILY" = nebula ] || die "this board is of the K1 family. Its screen cannot start the rescue system yet; use nocry on a computer for its loader"
+case "$FAMILY" in
+  nebula) FAMILY_NAME="Nebula Pad family"; ROOTFS2_AT=527; RESCUE_NAME=nocry-rescue ;;
+  k1)     FAMILY_NAME="K1 family"; ROOTFS2_AT=327; RESCUE_NAME=nocry-rescue-k1 ;;      # 300 MiB root file systems there
+  *)      die "unknown board family '$FAMILY'" ;;
+esac
 
 # the partitions, from the kernel's own view of the table: NAME -> start and size in sectors
 part() {    # part NAME start|size
@@ -103,14 +108,16 @@ part() {    # part NAME start|size
     return 1
 }
 # where the loader looks for them (it has its own table and does not read the one on the disk): MiB
-for want in ota:1 sn_mac:2 rtos:3 rtos2:7 kernel:11 kernel2:19 rootfs:27 rootfs2:527; do
+for want in ota:1 sn_mac:2 rtos:3 rtos2:7 kernel:11 kernel2:19 rootfs:27 rootfs2:$ROOTFS2_AT; do
     n=${want%:*}; at=${want#*:}
     s=$(part "$n" start) || die "this board has no partition '$n'; its layout does not fit the loader"
     [ "$s" = $((at * 2048)) ] || die "partition '$n' starts at sector $s, but the loader looks for it at $((at * 2048)); this board's layout does not fit the loader"
 done
 # the identity record must not name another family's mainboard
-case "$(rd $(part sn_mac start) 1 | tr '\000' '\n' | head -1 | cut -d';' -f4)" in
-  CR4CU*) die "the identity record names a K1 mainboard, but the loader on the board is for the Nebula family. Not touching it" ;;
+case "$FAMILY:$(rd $(part sn_mac start) 1 | tr '\000' '\n' | head -1 | cut -d';' -f4)" in
+  nebula:CR4CU*) die "the identity record names a K1 mainboard, but the loader on the board is for the Nebula family. Not touching it" ;;
+  k1:|k1:CR4CU*) ;;
+  k1:*) die "the identity record names a mainboard that is not of the K1 family, but the loader on the board is for the K1 family. Not touching it" ;;
 esac
 # the room for the rescue image: the last 50 MiB of each root file system partition, which must
 # lie behind the end of the system image (a squashfs says how long it is)
@@ -124,7 +131,7 @@ for n in rootfs rootfs2; do
     fi
     ROOM_AT="$ROOM_AT $(( (s + z) / 2048 - ROOM_MIB ))"       # MiB from the start of the storage
 done
-say "Board: Nebula family, $NOW_TEXT, partitions where the loader expects them."
+say "Board: $FAMILY_NAME, $NOW_TEXT, partitions where the loader expects them."
 
 # ---- 2. the newest release ------------------------------------------------------------------
 fetch() {   # fetch URL FILE
@@ -154,11 +161,11 @@ vkey() {    # a version as something that sorts: 0.2.0-beta.2 < 0.2.0-rc.1 < 0.2
 REL=; best=
 for tag in $(cut -d' ' -f1 "$TMP/files" | grep '^v[0-9]' | sort -u); do
     v=${tag#v}
-    grep -q "^$tag nocry-rescue-$v\.uImage " "$TMP/files" && grep -q "^$tag nocryboot-$FAMILY-[0-9][0-9.]*\.bin " "$TMP/files" || continue
+    grep -q "^$tag $RESCUE_NAME-$v\.uImage " "$TMP/files" && grep -q "^$tag nocryboot-$FAMILY-[0-9][0-9.]*\.bin " "$TMP/files" || continue
     k=$(vkey "$v"); if [ -z "$best" ] || [ "$k" \> "$best" ]; then best=$k; REL=$v; fi
 done
 [ -n "$REL" ] || die "no release with a rescue image and a loader for this board was found on GitHub"
-set -- $(grep "^v$REL nocry-rescue-$REL\.uImage " "$TMP/files" | head -1); R_SIZE=$3; R_SHA=$4; R_URL=$5
+set -- $(grep "^v$REL $RESCUE_NAME-$REL\.uImage " "$TMP/files" | head -1); R_SIZE=$3; R_SHA=$4; R_URL=$5
 set -- $(grep "^v$REL nocryboot-$FAMILY-[0-9][0-9.]*\.bin " "$TMP/files" | head -1); L_NAME=$2; L_SIZE=$3; L_SHA=$4; L_URL=$5
 L_VER=${L_NAME#nocryboot-$FAMILY-}; L_VER=${L_VER%.bin}
 case "$R_URL$L_URL" in *" "*) die "unexpected answer from GitHub" ;; esac
@@ -188,6 +195,11 @@ set -- $(inspect "$TMP/loader.new")
 grep -qa "restarting in USB boot mode" "$TMP/loader.new" && grep -qa "ota:kernel2" "$TMP/loader.new" && grep -qa "lcm_id=" "$TMP/loader.new" || die "the downloaded loader is not a complete nocryboot"
 [ "$(dd if="$TMP/rescue" bs=1 count=4 2>/dev/null | od -An -tx1 | tr -d ' \n')" = 27051956 ] &&
     [ "$(dd if="$TMP/rescue" bs=1 skip=32 count=12 2>/dev/null)" = nocry-rescue ] || die "the downloaded rescue image is not a nocry rescue image"
+# built for this family: the K1 family's image has " k1" at the end of its name, the Nebula's not
+case "$FAMILY:$(dd if="$TMP/rescue" bs=1 skip=32 count=32 2>/dev/null | tr -d '\000')" in
+  k1:*" k1"|nebula:*[!1]|nebula:*[!k]1) ;;
+  *) die "the downloaded rescue image is not the one for this board family" ;;
+esac
 # the image's own length field must be that of the file (a loader that finds a shorter or longer one rejects it)
 [ $(( $(dd if="$TMP/rescue" bs=1 skip=12 count=4 2>/dev/null | od -An -tu1 | awk '{ print $1 * 16777216 + $2 * 65536 + $3 * 256 + $4 }') + 64 )) = "$R_SIZE" ] || die "the downloaded rescue image is not complete"
 
@@ -259,5 +271,11 @@ if [ -z "$SAME" ]; then
 fi
 rm -rf "$TMP"; sync
 say ""
-say "Done. To start the rescue system: switch the printer off, put a finger on the screen,"
-say "switch it on. Without the finger the printer starts as before."
+if [ "$FAMILY" = k1 ]; then
+    say "Done. To start the rescue system: switch the printer off and on, and touch the screen"
+    say "while the boot logo shows (or keep tapping it from power-on). Untouched, the printer"
+    say "starts as before."
+else
+    say "Done. To start the rescue system: switch the printer off, put a finger on the screen,"
+    say "switch it on. Without the finger the printer starts as before."
+fi

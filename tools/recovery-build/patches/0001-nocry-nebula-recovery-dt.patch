@@ -11,10 +11,10 @@ index 066bc5232..eb4288731 100644
      select SYS_SUPPORTS_LITTLE_ENDIAN
      select SYS_HAS_CPU_MIPS32_R1
 diff --git a/arch/mips/xburst2/soc-x2000/Kconfig.DT b/arch/mips/xburst2/soc-x2000/Kconfig.DT
-index 5f1144644..e5547f797 100644
+index 5f1144644..6778e93f6 100644
 --- a/arch/mips/xburst2/soc-x2000/Kconfig.DT
 +++ b/arch/mips/xburst2/soc-x2000/Kconfig.DT
-@@ -11,6 +11,12 @@ config DT_HALLEY5_V30
+@@ -11,6 +11,15 @@ config DT_HALLEY5_V30
  config DT_CREALITY_K1
         bool "x2000 Creality K1"
  
@@ -23,6 +23,9 @@ index 5f1144644..e5547f797 100644
 +
 +config DT_NOCRY_NEBULA_RESCUE
 +       bool "x2000 Creality Nebula (nocry rescue: with screen, touch and Wi-Fi)"
++
++config DT_NOCRY_K1_RESCUE
++       bool "x2000 Creality K1 (nocry rescue: with screen, touch and Wi-Fi)"
 +
  config DT_ZEBRA
         bool "x2000 zebra"
@@ -386,18 +389,183 @@ index 000000000..2fbf1f457
 +
 +module_platform_driver(panel_driver);
 diff --git a/module_drivers/dts/Makefile b/module_drivers/dts/Makefile
-index 036492a73..d95df3c2b 100644
+index 036492a73..be9a421a5 100644
 --- a/module_drivers/dts/Makefile
 +++ b/module_drivers/dts/Makefile
-@@ -7,6 +7,8 @@ dtb-$(CONFIG_DT_HALLEY5_V30)		+= x2000/halley5_v30.dtb
+@@ -7,6 +7,9 @@ dtb-$(CONFIG_DT_HALLEY5_V30)		+= x2000/halley5_v30.dtb
  dtb-$(CONFIG_DT_ZEBRA)			+= x2000/zebra.dtb
  dtb-$(CONFIG_DT_KALE_V10)		+= x2000/kale_v10.dtb
  dtb-$(CONFIG_DT_CREALITY_K1)		+= x2000/creality_k1.dtb
 +dtb-$(CONFIG_DT_NOCRY_NEBULA)		+= x2000/nocry_nebula.dtb
 +dtb-$(CONFIG_DT_NOCRY_NEBULA_RESCUE)	+= x2000/nocry_nebula_rescue.dtb
++dtb-$(CONFIG_DT_NOCRY_K1_RESCUE)	+= x2000/nocry_k1_rescue.dtb
  dtb-$(CONFIG_DT_HIPPO_V12)		+= x2500/hippo_v12.dtb
  
  
+diff --git a/module_drivers/dts/x2000/nocry_k1_rescue.dts b/module_drivers/dts/x2000/nocry_k1_rescue.dts
+new file mode 100644
+index 000000000..e3b545db8
+--- /dev/null
++++ b/module_drivers/dts/x2000/nocry_k1_rescue.dts
+@@ -0,0 +1,158 @@
++/*
++ * nocry-rescue for the K1 family (K1, K1 Max, K1C before 2025, K1 SE, Ender-3 V3 ...): the nocry
++ * recovery device tree plus what a touchscreen recovery needs, with the K1 mainboard's pins as
++ * k1-debian's creality_k1.dts and Creality's own module_driver/*.sh have them:
++ *   panel       480x800 RGB565 on port B, one of Creality's four (or seven) ST7701 / GC9503
++ *               panels, found by its id over the bit-banged SPI lines (creality_lcd driver):
++ *               power PC21 (active low), reset PB29, SPI clock PC27, data PC28, read-back PB16,
++ *               select PA2
++ *   backlight   PWM0 on PC0, supply PC22
++ *   touch       capacitive, GT9xx (0x5d or 0x14) or TLSC6x (0x2e) on I2C4 (PC25/PC26), reset
++ *               PA0, interrupt PA3; read from user space through i2c-dev, as on the Nebula
++ *   Wi-Fi       BCM43438 (AP6212) on MSC1 (SDIO, 4 bit), power PA1 (low = on), enable PE2,
++ *               wake-up line PD5, 32 kHz clock from PE23
++ * Port A runs at 1.8 V on this board. Not yet run on a K1: written from those sources.
++ */
++#include "nocry_nebula.dts"
++#include <dt-bindings/gpio/gpio.h>
++
++/ {
++	model = "nocry-rescue (Creality K1, Ingenic X2000E)";
++	compatible = "ingenic,nocry-k1", "ingenic,x2000";
++
++	/* as nocry_nebula_rescue.dts (brcmfmac.feature_disable: see there) */
++	chosen {
++		bootargs = "console=ttyS2,115200n8 mem=232M@0x0 earlycon=nocrymem keep_bootcon ignore_loglevel panic=0 rdinit=/init brcmfmac.feature_disable=0x82000";
++	};
++
++	reserved-memory {
++		#address-cells = <1>;
++		#size-cells = <1>;
++		ranges;
++
++		/* frame buffers of the display controller */
++		reserved_memory: reserved_mem@d000000 {
++			compatible = "shared-dma-pool";
++			no-map;
++			reg = <0x0d000000 0x01000000>;
++		};
++	};
++
++	display-dbi {
++		compatible = "simple-bus";
++		#interrupt-cells = <1>;
++		#address-cells = <1>;
++		#size-cells = <1>;
++		ranges = <>;
++
++		panel_creality_lcd {
++			compatible = "ingenic,creality_lcd";
++			status = "okay";
++			pinctrl-names = "default";
++			pinctrl-0 = <&tft_lcd_pb_rgb565>;
++			ingenic,vdd-en-gpios = <&gpc 21 GPIO_ACTIVE_LOW INGENIC_GPIO_NOBIAS>;
++			ingenic,rst-gpios = <&gpb 29 GPIO_ACTIVE_LOW INGENIC_GPIO_NOBIAS>;
++			ingenic,lcd-sdi-gpios = <&gpb 16 GPIO_ACTIVE_HIGH INGENIC_GPIO_NOBIAS>;
++			ingenic,lcd-sdo-gpios = <&gpc 28 GPIO_ACTIVE_HIGH INGENIC_GPIO_NOBIAS>;
++			ingenic,lcd-sck-gpios = <&gpc 27 GPIO_ACTIVE_HIGH INGENIC_GPIO_NOBIAS>;
++			ingenic,lcd-cs-gpios = <&gpa 2 GPIO_ACTIVE_LOW INGENIC_GPIO_NOBIAS>;
++
++			port {
++				panel_creality_lcd_ep: endpoint {
++					remote-endpoint = <&dpu_out_ep>;
++				};
++			};
++		};
++	};
++
++	backlight {
++		compatible = "pwm-backlight";
++		pinctrl-names = "default";
++		pinctrl-0 = <&pwm0_pc>;
++		pwms = <&pwm 0 20000>;		/* channel 0, 50 kHz as the stock firmware */
++		brightness-levels = <0 30 60 100 150 200 255>;
++		default-brightness-level = <5>;
++		enable-gpios = <&gpc 22 GPIO_ACTIVE_HIGH INGENIC_GPIO_NOBIAS>;
++	};
++
++	wifi_power: wifi-power {
++		compatible = "regulator-fixed";
++		regulator-name = "wifi_power";
++		gpio = <&gpa 1 GPIO_ACTIVE_LOW INGENIC_GPIO_NOBIAS>;	/* low = powered */
++		enable-active-low;
++		regulator-always-on;
++		regulator-boot-on;
++	};
++
++	wifi_pwrseq: wifi-pwrseq {
++		compatible = "mmc-pwrseq-simple";
++		reset-gpios = <&gpe 2 GPIO_ACTIVE_LOW INGENIC_GPIO_NOBIAS>;
++		post-power-on-delay-ms = <200>;
++		power-off-delay-ms = <5>;
++	};
++};
++
++&pinctrl {
++	ingenic,gpa_voltage = <GPIO_VOLTAGE_1V8>;
++	ingenic,gpe_msc_voltage = <GPIO_VOLTAGE_3V3>;
++};
++
++&pwm { status = "okay"; };
++
++&dpu {
++	status = "okay";
++	ingenic,disable-rdma-fb = <1>;
++	ingenic,layer-exported  = <1 0 0 0>;
++	ingenic,layer-frames    = <2 2 2 2>;
++	ingenic,layer-framesize = <480 800>, <480 800>, <480 800>, <480 800>;
++	layer,color_mode        = <0 0 0 0>;
++	layer,src-size          = <480 800>, <480 800>, <480 800>, <480 800>;
++	layer,target-size       = <480 800>, <480 800>, <480 800>, <480 800>;
++	layer,target-pos        = <0 0>, <0 0>, <0 0>, <0 0>;
++	layer,enable            = <1 0 0 0>;
++	ingenic,logo-pan-layer  = <0>;
++	memory-region = <&reserved_memory>;
++	port {
++		dpu_out_ep: endpoint {
++			remote-endpoint = <&panel_creality_lcd_ep>;
++		};
++	};
++};
++
++/* the touch chip's bus: no driver of the kernel's on it, nocry-ui reads the chip itself */
++&i2c4 {
++	status = "okay";
++	pinctrl-names = "default";
++	pinctrl-0 = <&i2c4_pc>;
++	clock-frequency = <400000>;
++};
++
++&msc1 {
++	status = "okay";
++	pinctrl-names = "default", "enable", "disable";
++	/* the chip needs the SoC's 32 kHz clock (PE23) before it answers at all */
++	pinctrl-0 = <&msc1_4bit &rtc32k_enable>;
++	pinctrl-1 = <&rtc32k_enable>;
++	pinctrl-2 = <&rtc32k_disable>;
++
++	bus-width = <4>;
++	non-removable;
++	keep-power-in-suspend;
++	max-frequency = <50000000>;
++	voltage-ranges = <1800 3300>;
++	mmc-pwrseq = <&wifi_pwrseq>;
++
++	#address-cells = <1>;
++	#size-cells = <0>;
++
++	wifi@1 {
++		reg = <1>;
++		compatible = "brcm,bcm43430a1";
++		interrupt-parent = <&gpd>;
++		interrupts = <5 IRQ_TYPE_LEVEL_HIGH>;
++		interrupt-names = "host-wake";
++		brcm,board-type = "AP6212";
++	};
++};
++
++/* USB stays as in the recovery: the board is a device on the Micro-USB socket (adb, nocry) */
 diff --git a/module_drivers/dts/x2000/nocry_nebula.dts b/module_drivers/dts/x2000/nocry_nebula.dts
 new file mode 100644
 index 000000000..571f91aa1

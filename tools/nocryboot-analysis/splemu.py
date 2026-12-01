@@ -28,7 +28,8 @@ ap.add_argument('--note', help='text to put in the second sector of ota before t
 ap.add_argument('--family', choices=['nebula', 'k1'], default='nebula', help='where the root file systems sit')
 ap.add_argument('--copy-a-to-b', action='store_true', help='read slot B (rtos2, kernel2) from slot A')
 ap.add_argument('--console-input', default='', help='characters waiting at the serial console, e.g. "\\x1b\\x1b\\x1b"'); ap.add_argument('--ram-mb', type=int, default=256)
-ap.add_argument('--touch', type=int, default=0, help='pressure the touch chip reports (0 = not touched, about 2200 = a finger)')
+ap.add_argument('--touch', type=int, default=0, help='a finger on the screen: the pressure the NS2009 reports (0 = none, about 2200 = a finger); for the capacitive chips anything above 0 is a finger')
+ap.add_argument('--touch-chip', choices=['ns2009', 'gt9xx-5d', 'gt9xx-14', 'tlsc6x', 'none'], help='the touch chip on I2C4 (default: ns2009 for --family nebula, gt9xx-5d for k1)')
 ap.add_argument('--limit', type=int, default=400_000_000); ap.add_argument('-o', default='trace.txt')
 args = ap.parse_args()
 
@@ -144,6 +145,7 @@ def mmio_write(uc, off, size, value, ud):
     if 0xb0010000 <= a < 0xb0010800 and (a & 0xf) in (4, 8):
         base = a & ~0xf
         regs[base] = (regs.get(base, 0) | value) if a & 0xf == 4 else (regs.get(base, 0) & ~value)
+        if base in GPIO_HOOKS: GPIO_HOOKS[base](regs[base])
         return
     if a == 0xb2200040 and value == 0 and not core1['started']:     # CCU reset release: core 1 runs the rtos image
         core1['started'] = True
@@ -154,6 +156,7 @@ def mmio_write(uc, off, size, value, ud):
     regs[a & ~3] = value if size == 4 else (regs.get(a & ~3, 0) & ~(((1 << size * 8) - 1) << ((a & 3) * 8))) | value << ((a & 3) * 8)
 
 MODEL = {}
+GPIO_HOOKS = {}                      # GPIO register -> what follows a change of it (model.py)
 def mmio_read(uc, off, size, ud):
     a = 0xb0000000 + off
     if 0xb0030000 <= a < 0xb0035000 and (a & 0xfff) == 0 and conin:

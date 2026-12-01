@@ -605,19 +605,34 @@ pub fn board_bundle(what: &str) -> Result<Vec<u8>> {
     do_service()?.board_do("bundle", Some(what), None, Duration::from_secs(300))
 }
 
-/// The rescue image nocry would store on a board: `nocry-rescue.uImage` among the board images.
+/// The board family the rescue system on a board must be built for, as the board says:
+/// "nebula" or "k1".
+pub fn rescue_family() -> Result<String> {
+    let f = kv(&do_text("rescue-status", None)?, "family");
+    Ok(if f == "k1" { f } else { "nebula".into() })
+}
+
+/// The board family a rescue image is built for: its name ends in " k1" for the K1 family.
+pub fn rescue_image_family(data: &[u8]) -> &'static str {
+    let name = data.get(32..64).unwrap_or_default();
+    if name.windows(3).any(|w| w == b" k1") { "k1" } else { "nebula" }
+}
+
+/// The rescue image nocry would store on the connected board: `nocry-rescue.uImage` (Nebula Pad
+/// family) or `nocry-rescue-k1.uImage` (K1 family) among the board images.
 pub fn rescue_image(opt: Option<&PathBuf>) -> Result<PathBuf> {
     if let Some(p) = opt {
         return Ok(p.clone());
     }
+    let name = if rescue_family()? == "k1" { "nocry-rescue-k1.uImage" } else { "nocry-rescue.uImage" };
     let mut cands: Vec<PathBuf> = vec![];
     if let Ok(rec) = recovery_image(None) {
         if let Some(d) = rec.parent() {
-            cands.push(d.join("nocry-rescue.uImage"));
+            cands.push(d.join(name));
         }
     }
-    cands.push(user_images_dir().join("nocry-rescue.uImage"));
-    cands.iter().find(|c| c.is_file()).cloned().context("no rescue image found (nocry-rescue.uImage among the board images); get the current board images, or pass --image")
+    cands.push(user_images_dir().join(name));
+    cands.iter().find(|c| c.is_file()).cloned().with_context(|| format!("no rescue image for this board found ({name} among the board images); get the current board images, or pass --image"))
 }
 
 /// The room at the end of each root file system partition that holds a copy of the rescue system.
@@ -645,6 +660,10 @@ pub fn rescue_install(image: &std::path::Path) -> Result<u32> {
     }
     if data.len() as u64 > RESCUE_ROOM {
         bail!("the rescue image is too large to store ({} MiB; the room is 50 MiB)", data.len() >> 20);
+    }
+    let (fam, board) = (rescue_image_family(&data), rescue_family()?);
+    if fam != board {
+        bail!("{} is the rescue image for the {} family, but this board is of the {} family. Nothing was changed", image.display(), fam, board);
     }
     say!("sending the rescue system to the board ({:.1} MiB)", data.len() as f64 / 1048576.0);
     let out = String::from_utf8_lossy(&do_service()?.board_do("rescue-install", None, Some(&data), Duration::from_secs(600))?).into_owned();

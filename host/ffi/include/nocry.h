@@ -158,9 +158,10 @@ char *nocry_net_connect_json(const char *address, const char *code);
  *   again with the code used before. {"ok":true,"address":"..."} */
 char *nocry_wifi_json(int action, const char *ssid, const char *password);
 
-/* The rescue image stored on the board (Nebula Pad family, started by nocryboot 0.4 or later when the
- * screen is held at power-on). action 0: report; 1: install image (NULL: nocry-rescue.uImage among the
- * board images), verified; 2: remove.
+/* The rescue image stored on the board (started by nocryboot when the screen is held at power-on:
+ * 0.4 or later on the Nebula Pad family, 0.6 or later on the K1 family, where the screen is touched
+ * while the boot picture shows). action 0: report; 1: install image (NULL: nocry-rescue.uImage, or
+ * nocry-rescue-k1.uImage for a K1-family board, among the board images), verified; 2: remove.
  * {"ok":true,"stored":"yes|damaged|no","copies":0..2,"loader_old":bool,"image":"path action 1 would use, or empty"} */
 char *nocry_rescue_json(int action, const char *image);
 

@@ -5,7 +5,7 @@ This folder builds the two small Linux systems nocry runs on a board. Both run e
 | Image | Started | What it is for |
 |---|---|---|
 | `nocry-recovery.uImage` | by nocry on a computer, over USB boot mode | the working end of the desktop tool: a fastboot-style service, adb and a serial console over USB. No screen, no network. |
-| `nocry-rescue.uImage` | from the board's own storage, by holding a finger on the screen at power-on (needs the [nocryboot](../nocryboot-build) loader); or over USB like the other | the same, plus a touch interface, Wi-Fi, web pages and USB flash drives: recovery without a computer |
+| `nocry-rescue.uImage`, `nocry-rescue-k1.uImage` | from the board's own storage, by holding a finger on the screen at power-on (K1 family: touching it while the boot logo shows; needs the [nocryboot](../nocryboot-build) loader); or over USB like the other | the same, plus a touch interface, Wi-Fi, web pages and USB flash drives: recovery without a computer. One kernel per board family (device tree and panel driver), the same files in both |
 
 The design notes and the bring-up log are in [`docs/nocry-rescue.md`](../../docs/nocry-rescue.md). This page says what nocry-rescue is and how its parts fit, for people who want to use it or build on it.
 
@@ -54,7 +54,7 @@ The rule that keeps it small: **the interfaces do no work themselves.** The touc
 
 ### Where it lives on the board
 
-Two copies of `nocry-rescue.uImage`, one in the last 50 MiB of each root file system partition. Those partitions are 500 MiB and a system image takes 105 to 158 MiB, and the firmware's updater writes only the image, so firmware updates, factory resets and a reformatted data partition leave the copies alone. The last 4 KiB of that room hold the kept settings: touch calibration, which way up, the access point's name and password, what remote access is on.
+Two copies of the rescue image (`nocry-rescue.uImage`, or `nocry-rescue-k1.uImage` on a K1), one in the last 50 MiB of each root file system partition. Those partitions are 500 MiB (300 MiB on the K1 family) and a system image takes 105 to 158 MiB, and the firmware's updater writes only the image, so firmware updates, factory resets and a reformatted data partition leave the copies alone. The last 4 KiB of that room hold the kept settings: touch calibration, which way up, the access point's name and password, what remote access is on.
 
 ```sh
 nocry rescue --install      # store both copies (board on USB), each read back and CRC-checked
@@ -99,6 +99,6 @@ Run on a Nebula Pad: the touch interface in both layouts, Wi-Fi (join and access
 
 Written and checked only in the PC simulator or against a fake board so far: restore from a flash drive, install from a file on it, format, the remote access options (nocry over the network as a switch, adb over the network, SSH), Wi-Fi off, fixed addresses, the access point's own name and password, the QR code.
 
-Not supported: the K1 family's panel and touch chip.
+K1 family (`nocry-rescue-k1.uImage`, its name ends in " k1"; nocry and the rescue system's own update store only the image of the board's family): device tree `nocry_k1_rescue.dts` with k1-debian's `creality_lcd` panel driver (it finds which of Creality's K1 panels is fitted), the capacitive touch chip (GT9xx or TLSC6x) read by `nocry-ui` through i2c-dev and taken in panel pixels until somebody calibrates, Wi-Fi with the K1's pins. Written from k1-debian's K1 device tree and Creality's driver scripts; not yet run on a K1. USB flash drives stay off there for now (the board stays a USB device).
 
 Licence: GPL-2.0-or-later. LVGL is MIT.

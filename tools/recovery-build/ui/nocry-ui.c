@@ -2,8 +2,8 @@
  * nocry-ui: the rescue system's touch interface (docs/nocry-rescue.md).
  * SPDX-License-Identifier: GPL-2.0-or-later
  *
- * Draws with LVGL (MIT) straight into the frame buffer and reads the Nebula Pad's resistive
- * touch chip (NS2009, I2C) itself.  It does no work on the board's storage: every action is
+ * Draws with LVGL (MIT) straight into the frame buffer and reads the touch chip on I2C itself:
+ * the Nebula Pad's resistive NS2009, or the K1 family's capacitive GT9xx or TLSC6x.  It does no work on the board's storage: every action is
  * one of the commands the web pages use too (nocry-rescue-do, nocry-wifi), started as a
  * separate program with its arguments as they are, never through a shell.  So the checks
  * exist once.
@@ -20,7 +20,8 @@
  * of the glass wide and upright (top right when wide, bottom right when upright).  --turn
  * overrides.  $NOCRY_UI_LOG=1 writes every touch to standard error (where it landed, how hard).
  *
- * The touch position needs calibrating once (three crosses).  It is worked out for the panel,
+ * A capacitive chip reports where the finger is in the panel's own pixels: that is taken as it
+ * is until someone calibrates.  The resistive one needs calibrating once (three crosses).  It is worked out for the panel,
  * not for one way up, so turning the interface needs no new calibration.  It is kept on the
  * board beside the rescue image, with the turn and the other settings (/run/nocry-touch.cal
  * while running).  Holding a finger anywhere for ten seconds starts the calibration again, so
@@ -41,6 +42,7 @@
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <linux/fb.h>
+#include <linux/i2c.h>
 #include <linux/i2c-dev.h>
 #include "lvgl.h"
 
@@ -133,6 +135,52 @@ static int ns_read(int cmd)
 	return b[0] << 4 | b[1] >> 4;
 }
 
+/* Which chip: 0 the NS2009 (resistive, 0x48), 1 a Goodix GT9xx (0x5d or 0x14), 2 a TLSC6x (0x2e).
+   The capacitive ones are left as the board's start left them (no reset), as the loader does. */
+static int chip, chip_addr = 0x48;
+static int i2c_rd(int addr, const unsigned char *reg, int rlen, unsigned char *buf, int len)
+{
+	struct i2c_msg m[2] = { { addr, 0, rlen, (unsigned char *)reg }, { addr, I2C_M_RD, len, buf } };
+	struct i2c_rdwr_ioctl_data d = { m, 2 };
+	return ioctl(i2c, I2C_RDWR, &d) == 2 ? 0 : -1;
+}
+static int i2c_wr(int addr, const unsigned char *b, int len)
+{
+	struct i2c_msg m = { addr, 0, len, (unsigned char *)b };
+	struct i2c_rdwr_ioctl_data d = { &m, 1 };
+	return ioctl(i2c, I2C_RDWR, &d) == 1 ? 0 : -1;
+}
+static void chip_probe(void)
+{
+	static const unsigned char id[2] = { 0x81, 0x40 }, r0 = 0;
+	unsigned char b[4];
+	if (!i2c_rd(0x5d, id, 2, b, 4)) { chip = 1; chip_addr = 0x5d; }
+	else if (!i2c_rd(0x14, id, 2, b, 4)) { chip = 1; chip_addr = 0x14; }
+	else if (!i2c_rd(0x2e, &r0, 1, b, 1)) { chip = 2; chip_addr = 0x2e; }
+	if (chip) fprintf(stderr, "nocry-ui: touch chip %s at %#x\n", chip == 1 ? "GT9xx" : "TLSC6x", chip_addr);
+}
+/* a capacitive chip: -1 no answer, 0 no finger, 1 a finger at *x,*y (panel pixels), 2 nothing new */
+static int cap_read(int *x, int *y)
+{
+	unsigned char b[8];
+	if (chip == 1) {
+		static const unsigned char st[2] = { 0x81, 0x4e };
+		static const unsigned char clr[3] = { 0x81, 0x4e, 0 };
+		if (i2c_rd(chip_addr, st, 2, b, 8)) return -1;
+		if (!(b[0] & 0x80)) return 2;			/* no new frame */
+		i2c_wr(chip_addr, clr, 3);			/* read: ready for the next one */
+		if (!(b[0] & 0x0f)) return 0;
+		*x = b[2] | b[3] << 8; *y = b[4] | b[5] << 8;	/* the first point (0x8150..0x8153) */
+		return 1;
+	} else {
+		static const unsigned char r0 = 0;
+		if (i2c_rd(chip_addr, &r0, 1, b, 7)) return -1;
+		if (!(b[2] & 0x0f) || (b[3] >> 6) == 1) return 0;	/* no point, or the finger just lifted */
+		*x = (b[3] & 0x0f) << 8 | b[4]; *y = (b[5] & 0x0f) << 8 | b[6];
+		return 1;
+	}
+}
+
 static void touch_read(lv_indev_drv_t *d, lv_indev_data_t *data)
 {
 	static int px, py, have, down, last_x, last_y, errs;
@@ -143,6 +191,16 @@ static void touch_read(lv_indev_drv_t *d, lv_indev_data_t *data)
 		data->point.x = sim_x; data->point.y = sim_y; data->state = sim_down ? LV_INDEV_STATE_PR : LV_INDEV_STATE_REL;
 		return;
 	}
+	if (chip) {
+		int r = cap_read(&x, &y);
+		z = r;
+		if (r == 1) {
+			if (!down) { down = 1; held_since = nocry_ui_ms(); }
+			raw_x = x; raw_y = y; raw_down = 1; errs = 0;
+		} else if (r == 0 || (r < 0 && ++errs >= 3)) {
+			down = 0; raw_down = 0; if (r == 0) errs = 0;
+		}
+	} else {
 	z = i2c < 0 ? -1 : ns_read(0xe0);
 	/* The pressure reading is 0 with nothing on the screen, but how high it gets under a finger
 	   depends on where the finger is (it is a voltage divider across the panel): towards one
@@ -160,6 +218,7 @@ static void touch_read(lv_indev_drv_t *d, lv_indev_data_t *data)
 		errs = 0;
 	} else if (z >= 0 || i2c < 0 || ++errs >= 3) {
 		down = 0; have = 0; raw_down = 0; if (z >= 0) errs = 0;
+	}
 	}
 	if (raw_down && cal_ok) {
 		from_panel((int)(cal[0] * raw_x + cal[1] * raw_y + cal[2]), (int)(cal[3] * raw_x + cal[4] * raw_y + cal[5]), &last_x, &last_y);
@@ -2008,10 +2067,13 @@ int main(int argc, char **argv)
 	if (!sim) {
 		if (screen_open(fbdev)) return 1;
 		i2c = open(i2cdev, O_RDWR | O_CLOEXEC);
-		if (i2c < 0 || ioctl(i2c, I2C_SLAVE, 0x48) < 0) { perror(i2cdev); i2c = -1; }
+		if (i2c >= 0) chip_probe();
+		if (i2c < 0 || (!chip && ioctl(i2c, I2C_SLAVE, 0x48) < 0)) { perror(i2cdev); i2c = -1; }
 	}
 	kept = settings_load();
 	if (sim) cal_ok = 1;
+	/* a capacitive chip reports the panel's pixels: no calibration needed until somebody wants one */
+	if (chip && !cal_ok) { cal[0] = 1; cal[1] = 0; cal[2] = 0; cal[3] = 0; cal[4] = 1; cal[5] = 0; cal_ok = 1; }
 	turn = want_turn == 0 || want_turn == 90 || want_turn == 180 || want_turn == 270 ? want_turn : kept == 90 || kept == 180 || kept == 270 ? kept : 0;
 	if (turn == 90 || turn == 270) { W = PH; H = PW; } else { W = PW; H = PH; }
 	touch_log = getenv("NOCRY_UI_LOG") != NULL;

@@ -376,22 +376,44 @@ do_fw_install() {
 # sector of "ota"; those are removed once the loader on the board is no longer 0.2.
 RESCUE_OLD=nocry-rescue/rescue.uImage
 loader_02() { dd if="$DISK" bs=512 skip=34 count=48 2>/dev/null | grep -q "nocryboot-loader 0\.2 "; }
-# a nocryboot that looks for the rescue system somewhere else than where it is kept now
-loader_old() { dd if="$DISK" bs=512 skip=34 count=48 2>/dev/null | grep -q "nocryboot-loader 0\.[123] "; }
+# a nocryboot that does not start the copies kept now: it looks somewhere else (Nebula 0.2,
+# 0.3), or it has no touch check at all (K1 before 0.6)
+loader_old() {
+    set -- $(loader_now)
+    [ "$1" = nocryboot ] || return 1
+    case "$3:$2" in nebula:0.[123]|nebula:0.[123].*|k1:0.[1-5]|k1:0.[1-5].*) return 0 ;; esac
+    return 1
+}
+# The board's family, for which rescue image it can start: "k1" or "nebula". From the loader
+# on the board (nocryboot names it; Creality's has its serial console on UART2 on the K1 family,
+# UART4 on the Nebula), else from the mainboard in the identity record (CR4CU...: K1 family).
+board_family() {
+    l=$(dd if="$DISK" bs=512 skip=34 count=48 2>/dev/null | tr -c 'A-Za-z0-9.=, -' '\n')
+    f=$(echo "$l" | sed -n 's/^.*nocryboot-loader [0-9.]* \([a-z0-9]*\)$/\1/p' | head -1)
+    if [ -z "$f" ]; then
+        if echo "$l" | grep -q "console=ttyS2," && ! echo "$l" | grep -q "console=ttyS4,"; then f=k1
+        elif echo "$l" | grep -q "console=ttyS4,"; then f=nebula; fi
+    fi
+    if [ -z "$f" ] && p=$(part sn_mac); then
+        case "$(dd if="$p" bs=512 count=1 2>/dev/null | tr '\000' '\n' | head -1 | cut -d';' -f4)" in CR4CU*) f=k1 ;; *) f=nebula ;; esac
+    fi
+    echo "${f:-nebula}"
+}
 rescue_status() {
     any=no
     for n in rootfs rootfs2; do
         k=a; [ $n = rootfs2 ] && k=b
         r=no; p=$(part $n) && r=$(nocry-rescue-copy status "$p" 2>/dev/null)
         case "$r" in
-          yes*) set -- $r; echo "copy_$k=yes"; echo "bytes=$2"; echo "version_$k=$3"; any=yes ;;
+          yes*) set -- $r; echo "copy_$k=yes"; echo "bytes=$2"; echo "version_$k=$3"; echo "family_$k=${4:-nebula}"; any=yes ;;
           damaged) echo "copy_$k=damaged"; [ $any = no ] && any=damaged ;;
           *) echo "copy_$k=no" ;;
         esac
     done
     echo "stored=$any"
+    echo "family=$(board_family)"
     loader_02 && echo "loader_reads=file"
-    loader_old && echo "loader_old=yes"        # it will not find these copies: nocryboot 0.4 does
+    loader_old && echo "loader_old=yes"        # it will not start these copies: Nebula 0.4, K1 0.6 do
     return 0
 }
 rescue_heal() {
@@ -415,7 +437,9 @@ rescue_install() {
     [ -d $LOCK ] && { echo "another job is still running" >&2; return 1; }
     new=$RUN/rescue.new
     cat > $new || { rm -f $new; echo "could not receive the image (out of memory?)" >&2; return 1; }
-    nocry-rescue-copy check $new >/dev/null || { rm -f $new; return 1; }
+    set -- $(nocry-rescue-copy check $new) || { rm -f $new; return 1; }
+    fam=$(board_family)
+    [ "${2:-nebula}" = "$fam" ] || { rm -f $new; echo "this rescue image is for the ${2:-nebula} family, but this board is of the $fam family; nothing was changed" >&2; return 1; }
     ok=0
     for n in rootfs2 rootfs; do
         p=$(part $n) || continue
@@ -618,10 +642,10 @@ update_check() {
         fi
         mv $UPD.new $UPD
     fi
-    rel=$(upd release); have=$(rescue_now); set -- $(loader_now)
+    rel=$(upd release); have=$(rescue_now); rk=$(rescue_key); set -- $(loader_now)
     echo "release=$rel"
     echo "rescue_installed=${have:-none}"; echo "rescue_latest=$rel"
-    if [ -n "$(upd rescue_url)" ] && newer "$rel" "$have"; then echo "rescue_update=yes"; else echo "rescue_update=no"; fi
+    if [ -n "$(upd ${rk}_url)" ] && newer "$rel" "$have"; then echo "rescue_update=yes"; else echo "rescue_update=no"; fi
     if [ "$1" = nocryboot ]; then
         lv=$(upd loader_$3_version)
         echo "loader_installed=$2"; echo "loader_family=$3"; echo "loader_latest=$lv"
@@ -631,16 +655,20 @@ update_check() {
         echo "loader_installed=factory"; echo "loader_update=no"
     fi
 }
+# the release's rescue image for this board: rescue_... (Nebula Pad family) or rescue_k1_...
+rescue_key() { [ "$(board_family)" = k1 ] && echo rescue_k1 || echo rescue; }
 do_update_rescue() {
     TOTAL=1; DONE=0; IDLE="contacting GitHub"
-    url=$(upd rescue_url); sha=$(upd rescue_sha256); bytes=$(upd rescue_bytes); rel=$(upd release)
+    rk=$(rescue_key)
+    url=$(upd ${rk}_url); sha=$(upd ${rk}_sha256); bytes=$(upd ${rk}_bytes); rel=$(upd release)
     [ -n "$url" ] && [ -n "$sha" ] && [ -n "$bytes" ] || { MSG="no rescue image in the newest release; check for updates again"; return 1; }
     rm -rf $UPDIR; mkdir -p $UPDIR
     export HOME=$RUN/nocry-list XDG_DATA_HOME=$RUN/nocry-list; mkdir -p $HOME
     nocry_job $RUN/nocry-update.log self-update fetch "$url" "$sha" "$bytes" $UPDIR/rescue.uImage || { MSG=$(last_line $RUN/nocry-update.log); rm -rf $UPDIR; return 1; }
     what="Updating rescue image"; DONE=0; TOTAL=1
     job_state running "$what" 0 1 "checking the image"
-    nocry-rescue-copy check $UPDIR/rescue.uImage >/dev/null 2>&1 || { MSG="the downloaded file is not a rescue image this board can start; nothing was changed"; rm -rf $UPDIR; return 1; }
+    set -- $(nocry-rescue-copy check $UPDIR/rescue.uImage 2>/dev/null)
+    [ -n "$1" ] && [ "${2:-nebula}" = "$(board_family)" ] || { MSG="the downloaded file is not a rescue image this board can start; nothing was changed"; rm -rf $UPDIR; return 1; }
     NOSTOP=1; ok=0
     for n in rootfs2 rootfs; do     # one after the other: the other copy stays good meanwhile
         p=$(part $n) || continue
