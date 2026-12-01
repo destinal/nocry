@@ -48,6 +48,10 @@ curl -fsSL https://raw.githubusercontent.com/destinal/nocry/main/install.sh | sh
 
 Afterwards: switch the printer off, put a finger on the screen, switch it on, and the rescue system starts (touch interface, Wi-Fi, a web application, flash drives). Without the finger the printer starts as before. On the K1 family the screen is capacitive and is asked for a moment once the boot logo is up: switch on, then touch the screen while the logo shows (or keep tapping it from power-on).
 
+<p><img src="docs/screenshots/rescue-k1.png" width="240" alt="nocry-rescue's home screen on a K1 (480x800)"> <img src="docs/screenshots/rescue-nebula.png" width="480" alt="nocry-rescue's home screen on a Nebula Pad (480x272)"></p>
+
+<sub>nocry-rescue's home screen on a K1 and on a Nebula Pad, as its PC simulator draws it (`nocry-ui --sim`); the pairing code is made up.</sub>
+
 The script (`install.sh`, readable in a minute) checks the board before it writes anything: the loader on it must be Creality's or an earlier nocryboot, the partitions must be where the new loader looks for them, and the downloads must match the size and SHA-256 GitHub lists for the release. It says what it is about to do and asks. Creality's loader is kept on the board; every write is read back, and a loader that does not read back right is replaced by the one that was there. Firmware, settings and the identity record are not touched. `sh install.sh --check` only looks. To undo it from a computer: `nocry loader --factory --yes` and `nocry rescue --remove`. Take a backup first if you can.
 
 State: tested against copies of a Nebula Pad's and a K1 Max's storage (the result starts the rescue system in the emulator and is recognised by `nocry loader`), under the busybox shell the firmware has. **Not yet run on a printer.** Needs release 0.2.0-beta.3 or later (the first with the K1 family's rescue image and nocryboot 0.6).

@@ -12,7 +12,8 @@
  *   nocry-ui --sim SCRIPT        no screen and no touch chip: follow a script of
  *                                "tap X Y", "hold X Y MS", "wait MS", "shot FILE.ppm" lines
  *                                (testing on a PC; commands come from $PATH; the panel is
- *                                taken to be 480x272; --turn 90 for the upright layout)
+ *                                taken to be 480x272, --sim-panel 480x800 for the K1's; --turn 90
+ *                                for the upright layout)
  *
  * Which way up: the panel is used as it is (the Nebula Pad's is wide, 480x272) unless the
  * owner turned the interface with the button on the home screen: a quarter turn clockwise each time,
@@ -246,7 +247,7 @@ static char *slurp(const char *path)
 	b = malloc(16385); n = fread(b, 1, 16384, f); b[n] = 0; fclose(f);
 	return b;
 }
-static char *run_file(const char *name) { char p[128]; snprintf(p, sizeof p, "%s/%s", RUN, name); return slurp(p); }
+static char *run_file(const char *name) { char p[256]; snprintf(p, sizeof p, "%s/%s", RUN, name); return slurp(p); }
 
 /* the value of "key=" in key=value lines; "" if there is none */
 static const char *kv(const char *text, const char *key)
@@ -276,7 +277,7 @@ static const char *amount(long long bytes)
 
 /* ---- running the board's commands without stopping the screen --------------------- */
 typedef void (*done_fn)(int rc, char *out);
-static struct proc { pid_t pid; done_fn fn; int gen; char out[96]; } procs[6];
+static struct proc { pid_t pid; done_fn fn; int gen; char out[256]; } procs[6];
 static int gen;		/* changes with every screen: an answer for a screen that is gone is dropped */
 static int serial;
 
@@ -562,7 +563,7 @@ static void code_tick(lv_timer_t *t)
 	(void)t;
 	c[strcspn(c, "\r\n")] = 0;
 	if (strlen(c) == 6) snprintf(s, sizeof s, "code  %.3s %s", c, c + 3); else s[0] = 0;
-	if (W < 400) s[0] = 0;		/* no room in the bar: the home screen shows it */
+	if (W < H) s[0] = 0;		/* no room in the bar: the home screen shows it */
 	if (strcmp(lv_label_get_text(code_lbl), s)) lv_label_set_text(code_lbl, s);
 	free(c);
 	if (want_calibration) {
@@ -741,7 +742,7 @@ static lv_obj_t *form_field(const char *label, const char *value, const char *hi
 {
 	lv_obj_t *cell = lv_obj_create(form_cells), *l, *ta;
 	lv_obj_remove_style_all(cell);
-	lv_obj_set_size(cell, W < 400 ? W - 8 : (W - 8 - 6 * (per_row - 1)) / per_row, 38);
+	lv_obj_set_size(cell, W < H ? W - 8 : (W - 8 - 6 * (per_row - 1)) / per_row, 38);
 	lv_obj_set_flex_flow(cell, LV_FLEX_FLOW_ROW);
 	lv_obj_set_flex_align(cell, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
 	lv_obj_set_style_pad_column(cell, 4, 0);
@@ -768,7 +769,7 @@ static void form_end(int digits, int rows, lv_event_cb_t key)
 	int used = 8 + rows * 42, h = H - BAR - used;
 	form_kb = lv_keyboard_create(content);
 	lv_obj_set_size(form_kb, lv_pct(100), h > 300 ? 300 : h);
-	if (digits) keyboard_digits(form_kb); else if (W < 400) keyboard_upright(form_kb);
+	if (digits) keyboard_digits(form_kb); else if (W < H) keyboard_upright(form_kb);
 	lv_obj_add_event_cb(form_kb, key, LV_EVENT_READY, NULL);
 	lv_obj_add_event_cb(form_kb, key, LV_EVENT_CANCEL, NULL);
 	form_pick(form_f[0]);
@@ -786,13 +787,13 @@ static void ip_key(lv_event_t *e)
 }
 static void ip_screen(void)
 {
-	set_title(W < 400 ? "Static IP" : "Static IP settings");
+	set_title(W < H ? "Static IP" : "Static IP settings");
 	form_begin();
 	form_field("IP address", ip_addr, "192.168.1.50", 15, 2);
 	form_field("Subnet", ip_mask, NULL, 15, 2);
 	form_field("Gateway", ip_gw, "optional", 15, 2);
 	form_field("DNS", ip_dns, "optional", 15, 2);
-	form_end(1, W < 400 ? 4 : 2, ip_key);
+	form_end(1, W < H ? 4 : 2, ip_key);
 }
 static int manual;		/* the SSID was typed, not picked from the scan */
 /* is what is typed a password that can be used?  (an SSID typed by hand may be an open network: none then) */
@@ -843,7 +844,7 @@ static void keyboard_upright(lv_obj_t *kb)
 static void password_screen(void)
 {
 	lv_obj_t *kb; char t[100];
-	set_title(W < 400 ? "Password" : (snprintf(t, sizeof t, "Password for %s", chosen), t));
+	set_title(W < H ? "Password" : (snprintf(t, sizeof t, "Password for %s", chosen), t));
 	lv_obj_set_style_pad_all(content, 4, 0);
 	{	/* the password, and beside it the way to a fixed address (a network without DHCP) */
 		lv_obj_t *r = row(content), *b;
@@ -853,12 +854,12 @@ static void password_screen(void)
 		b = grey(button(r, "Static IP", pw_ip_cb, NULL)); lv_obj_set_height(b, 40); lv_obj_set_style_pad_hor(b, 8, 0);
 	}
 	lv_textarea_set_one_line(pw_area, true); lv_textarea_set_max_length(pw_area, 63);
-	if (manual) snprintf(t, sizeof t, W < 400 ? "password (empty: open)" : "password (empty: open network)");
+	if (manual) snprintf(t, sizeof t, W < H ? "password (empty: open)" : "password (empty: open network)");
 	else snprintf(t, sizeof t, "password for %s", chosen);
 	lv_textarea_set_placeholder_text(pw_area, t);
 	kb = lv_keyboard_create(content);
 	lv_obj_set_size(kb, lv_pct(100), H - BAR - 52 > 300 ? 300 : H - BAR - 52);
-	if (W < 400) keyboard_upright(kb);
+	if (W < H) keyboard_upright(kb);
 	lv_keyboard_set_textarea(kb, pw_area);
 	lv_obj_add_event_cb(kb, pw_key, LV_EVENT_READY, NULL);
 	lv_obj_add_event_cb(kb, pw_key, LV_EVENT_CANCEL, NULL);
@@ -884,7 +885,7 @@ static void ssid_screen(void)
 	lv_obj_set_width(pw_area, lv_pct(100));
 	kb = lv_keyboard_create(content);
 	lv_obj_set_size(kb, lv_pct(100), H - BAR - 52 > 300 ? 300 : H - BAR - 52);
-	if (W < 400) keyboard_upright(kb);
+	if (W < H) keyboard_upright(kb);
 	lv_keyboard_set_textarea(kb, pw_area);
 	lv_obj_add_event_cb(kb, ssid_key, LV_EVENT_READY, NULL);
 	lv_obj_add_event_cb(kb, ssid_key, LV_EVENT_CANCEL, NULL);
@@ -984,11 +985,11 @@ static void ap_key(lv_event_t *e)
 static void ap_screen(void)
 {
 	settings_refresh();
-	set_title(W < 400 ? "Access point" : "Access point settings");
+	set_title(W < H ? "Access point" : "Access point settings");
 	form_begin();
 	form_field("SSID", ap_own ? ap_ssid : "nocry", NULL, 32, 2);
 	form_field("Password", ap_own ? ap_pass : "nocry111", "empty: open", 63, 2);
-	form_end(0, W < 400 ? 2 : 1, ap_key);
+	form_end(0, W < H ? 2 : 1, ap_key);
 }
 static void ap_cb(lv_event_t *e) { (void)e; go(ap_screen); }
 static void off_yes(void) { busy("Turning Wi-Fi off..."); start(wifi_done, NULL, "nocry-wifi", "off", NULL); }
@@ -1031,15 +1032,15 @@ static lv_obj_t *qr_make(lv_obj_t *parent, int size)
 }
 static void qr_screen(void)
 {
-	char *st = run_file("nocry-wifi.state"), s[300]; int size = W < 400 ? W - 56 : H - BAR - 32; lv_obj_t *t;
-	set_title(W < 400 ? "Wi-Fi QR code" : "Join with a phone");
-	lv_obj_set_flex_flow(content, W < 400 ? LV_FLEX_FLOW_COLUMN : LV_FLEX_FLOW_ROW);
+	char *st = run_file("nocry-wifi.state"), s[300]; int size = W < H ? W - 56 : H - BAR - 32; lv_obj_t *t;
+	set_title(W < H ? "Wi-Fi QR code" : "Join with a phone");
+	lv_obj_set_flex_flow(content, W < H ? LV_FLEX_FLOW_COLUMN : LV_FLEX_FLOW_ROW);
 	lv_obj_set_flex_align(content, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
 	lv_obj_set_style_pad_column(content, 14, 0);
 	qr_make(content, size);
 	snprintf(s, sizeof s, "Scan with the phone's camera to join.\n\nSSID: %s\n%s%s\n\nThen open\nhttp://%s", kv(st, "ssid"), *kv(st, "password") ? "Password: " : "Open network", kv(st, "password"), kv(st, "address"));
 	t = text(content, s);
-	if (W >= 400) { lv_obj_set_width(t, LV_SIZE_CONTENT); lv_obj_set_flex_grow(t, 1); }
+	if (W >= H) { lv_obj_set_width(t, LV_SIZE_CONTENT); lv_obj_set_flex_grow(t, 1); }
 	free(st);
 }
 static void qr_cb(lv_event_t *e) { (void)e; go(qr_screen); }
@@ -1069,7 +1070,7 @@ static void wifi_screen(void)
 		/* The status, the buttons, and the QR code a phone joins from, as large as there is room:
 		   wide, the buttons go down the left and the code fills the right; upright, the code fills
 		   what is left under the buttons.  Touching it opens the screen that explains it. */
-		int wide_ = W >= 400, q = wide_ ? H - BAR - 16 : H - BAR - 16 - 54 - 3 * 48 - 6, i; lv_obj_t *left, *b, *bs[3];
+		int wide_ = W >= H, q = wide_ ? H - BAR - 16 : H - BAR - 16 - 54 - 3 * 48 - 6, i; lv_obj_t *left, *b, *bs[3];
 		if (q > W - 16) q = W - 16;
 		lv_obj_set_style_pad_row(content, 6, 0);
 		if (wide_) {
@@ -1109,7 +1110,7 @@ static void wifi_screen(void)
 			bs[n++] = grey(button(r, "Access point settings...", ap_cb, NULL));
 			bs[n++] = grey(button(r, "Turn access point off", ap_off_cb, NULL));
 		} else bs[n++] = grey(button(r, "Access point mode...", ap_cb, NULL));
-		for (i = 0; i < n; i++) { wide(bs[i]); lv_obj_set_width(bs[i], W < 400 ? W - 16 : (W - 24) / 2); }
+		for (i = 0; i < n; i++) { wide(bs[i]); lv_obj_set_width(bs[i], W < H ? W - 16 : (W - 24) / 2); }
 	}
 	free(st);
 }
@@ -1302,7 +1303,7 @@ static void pending_done(int rc, char *out)
 }
 static void install_screen(void)
 {
-	set_title(W < 400 ? "From internet" : "Install from internet");	/* the upright bar is short */
+	set_title(W < H ? "From internet" : "Install from internet");	/* the upright bar is short */
 	busy("One moment...");
 	start(pending_done, NULL, "nocry-rescue-do", "fw-report", NULL);
 }
@@ -1520,7 +1521,7 @@ static void usb_draw(void)
 		bs[2] = button(r, "Install firmware", go_cb, (void *)usb_fw_screen);
 		bs[3] = grey(button(r, LV_SYMBOL_EJECT "  Eject", eject_cb, NULL));
 		bs[4] = grey(button(r, "Format drive...", go_cb, (void *)format_screen));
-		for (i = 0; i < 5; i++) lv_obj_set_width(bs[i], W < 400 ? W - 16 : (W - 24) / 2);
+		for (i = 0; i < 5; i++) lv_obj_set_width(bs[i], W < H ? W - 16 : (W - 24) / 2);
 	}
 	free(st);
 }
@@ -1860,13 +1861,13 @@ static void home_tick(lv_timer_t *t)
 {
 	char *st = run_file("nocry-wifi.state"), s[200]; const char *mode = kv(st, "mode");
 	(void)t;
-	const char *gap = W < 400 ? "\n" : "      ";
+	const char *gap = W < H ? "\n" : "      ";
 	if (!strcmp(mode, "client")) snprintf(s, sizeof s, LV_SYMBOL_WIFI "  %s%shttp://%s", kv(st, "ssid"), gap, kv(st, "address"));
 	else if (!strcmp(mode, "ap")) snprintf(s, sizeof s, LV_SYMBOL_WIFI "  AP \"%s\", %s%s%shttp://%s", kv(st, "ssid"), *kv(st, "password") ? "password " : "open", kv(st, "password"), gap, kv(st, "address"));
 	else if (!strcmp(mode, "joining")) snprintf(s, sizeof s, LV_SYMBOL_WIFI "  connecting to %s...", kv(st, "ssid"));
 	else if (!strcmp(mode, "off")) snprintf(s, sizeof s, LV_SYMBOL_WIFI "  off");
 	else snprintf(s, sizeof s, LV_SYMBOL_WIFI "  not connected");
-	if (W < 400) {		/* the bar has no room for the pairing code here */
+	if (W < H) {		/* the bar has no room for the pairing code here */
 		char *c = run_file("nocry-pair-code"); size_t l = strlen(s);
 		c[strcspn(c, "\r\n")] = 0;
 		if (strlen(c) == 6) snprintf(s + l, sizeof s - l, "\npairing code   %.3s %s", c, c + 3);
@@ -1902,7 +1903,8 @@ static void go_cb(lv_event_t *e) { go((screen_fn)lv_event_get_user_data(e)); }
 static lv_obj_t *tile(lv_obj_t *grid, const char *icon, const char *label, lv_event_cb_t cb, void *arg)
 {
 	lv_obj_t *b = lv_btn_create(grid), *i = lv_label_create(b), *l = lv_label_create(b);
-	lv_obj_set_size(b, W < 400 ? (W - 20) / 2 : (W - 32) / 4, W < 400 ? 84 : 74);	/* eight: two by four, or four by two */
+	/* eight: two by four upright, four by two wide; on a tall screen (the K1's 480x800) the tiles grow */
+	lv_obj_set_size(b, W < H ? (W - 20) / 2 : (W - 32) / 4, W < H ? LV_MAX(84, LV_MIN(150, (H - BAR - 96) / 4 - 6)) : 74);
 	lv_obj_set_flex_flow(b, LV_FLEX_FLOW_COLUMN);
 	lv_obj_set_flex_align(b, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
 	lv_label_set_text(i, icon); lv_obj_set_style_text_font(i, &lv_font_montserrat_28, 0);
@@ -1920,7 +1922,7 @@ static void home_screen(void)
 	lv_obj_set_flex_align(grid, LV_FLEX_ALIGN_SPACE_EVENLY, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
 	tile(grid, LV_SYMBOL_WIFI, "Wi-Fi", go_cb, (void *)wifi_screen);
 	tile(grid, LV_SYMBOL_SHUFFLE, "Slots", go_cb, (void *)slots_screen);
-	tile(grid, LV_SYMBOL_DOWNLOAD, W < 400 ? "Install firmware" : "Install", go_cb, (void *)install_screen);
+	tile(grid, LV_SYMBOL_DOWNLOAD, W < H ? "Install firmware" : "Install", go_cb, (void *)install_screen);
 	tile(grid, LV_SYMBOL_USB, "USB drive", go_cb, (void *)usb_screen);
 	tile(grid, LV_SYMBOL_SETTINGS, "Advanced", go_cb, (void *)advanced_screen);
 	tile(grid, LV_SYMBOL_LIST, "System info", go_cb, (void *)about_screen);
@@ -1928,7 +1930,7 @@ static void home_screen(void)
 	tile(grid, LV_SYMBOL_POWER, "Reboot", restart_cb, NULL);
 	home_net = dim(text(content, ""));
 	lv_obj_set_style_pad_left(home_net, 4, 0);
-	if (W < 400) lv_obj_set_width(home_net, W - 72);	/* the turn button is beside it */
+	if (W < H) lv_obj_set_width(home_net, W - 72);	/* the turn button is beside it */
 	home_tick(NULL);
 	screen_timer = lv_timer_create(home_tick, 1000, NULL);
 	start(home_job, NULL, "nocry-rescue-do", "job", NULL);
@@ -1996,7 +1998,7 @@ static void frame_build(void)
 	lv_obj_add_event_cb(back_btn, back_cb, LV_EVENT_CLICKED, NULL);
 	title = lv_label_create(bar); lv_obj_set_style_text_font(title, &lv_font_montserrat_18, 0);
 	lv_obj_align(title, LV_ALIGN_LEFT_MID, 86, 0);
-	lv_label_set_long_mode(title, LV_LABEL_LONG_DOT); lv_obj_set_width(title, W < 400 ? W - 92 : W - 200);
+	lv_label_set_long_mode(title, LV_LABEL_LONG_DOT); lv_obj_set_width(title, W < H ? W - 92 : W - 200);
 	code_lbl = lv_label_create(bar); lv_label_set_text(code_lbl, "");
 	lv_obj_align(code_lbl, LV_ALIGN_RIGHT_MID, -8, 0);
 	lv_obj_set_style_text_color(code_lbl, lv_palette_lighten(LV_PALETTE_YELLOW, 1), 0);
@@ -2058,9 +2060,10 @@ int main(int argc, char **argv)
 		else if (!strcmp(argv[i], "--i2c")) i2cdev = argv[i + 1];
 		else if (!strcmp(argv[i], "--sim")) { script = argv[i + 1]; sim = 1; }
 		else if (!strcmp(argv[i], "--turn")) want_turn = atoi(argv[i + 1]);
+		else if (!strcmp(argv[i], "--sim-panel") && sscanf(argv[i + 1], "%dx%d", &PW, &PH) == 2 && PW * PH <= MAXPIX) ;
 		else break;
 	}
-	if (i < argc) { fprintf(stderr, "usage: nocry-ui [--fb DEV] [--i2c DEV] [--turn 0|90|180|270] | nocry-ui --sim SCRIPT\n"); return 2; }
+	if (i < argc) { fprintf(stderr, "usage: nocry-ui [--fb DEV] [--i2c DEV] [--turn 0|90|180|270] | nocry-ui --sim SCRIPT [--sim-panel WxH]\n"); return 2; }
 	self = argv[0];
 	if (getenv("NOCRY_RUN")) RUN = getenv("NOCRY_RUN");
 	signal(SIGPIPE, SIG_IGN);
