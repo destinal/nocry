@@ -22,7 +22,8 @@ Last updated: 2026-12-01.
 
 - [ ] **Real K1 panels with nocry-rtos:** detection of the four 480x800 panels is untested. When it works, set the K1 family to "proven" so the nocry picture becomes its default too (`picture_proven` in `host/core/src/session.rs`).
 - [ ] **K1 test board slot B:** still holds a test build with a shifted picture (Nebula-screen experiment); give it the proper K1 image.
-- [ ] **K1-family firmware install on hardware.** 2026-12-01 on the K1 Max board: nocryboot 0.5 installed with the installer (factory loader kept), 1.3.5.22 installed into slot A with `--other-slot` and verified, slot A put on trial for 3 starts. Left: read whether the trial passed (`nocry slots`), then a repair-in-place install.
+- [x] **K1-family firmware install on hardware.** 2026-12-01 on the K1 Max board: nocryboot 0.5 installed with the installer (factory loader kept), 1.3.5.22 installed into slot A with `--other-slot` and verified, slot A put on trial for 3 starts; the first start reported success (`nocryboot-confirm.log`: `try=A:left=2 -> reported success`), slot A stays active.
+- [ ] **K1: a repair-in-place install** (the window's default path) on the board, and 2.3.5.34 (the other K1 firmware line).
 
 ## Other hardware checks
 
