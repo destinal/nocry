@@ -439,9 +439,11 @@ class Starting(unittest.TestCase):
         return subprocess.run([DAEMON] + list(args), capture_output=True, text=True, timeout=10, stdin=subprocess.DEVNULL)
 
     def test_nothing_by_default(self):
-        r = self.run_daemon()
-        self.assertEqual(r.returncode, 2)
-        self.assertIn("nothing to serve", r.stderr)
+        # a build with DEFAULT_ARGS (make DEFAULT_ARGS=...) serves something without arguments
+        if "without arguments:" not in self.run_daemon("--version").stdout:
+            r = self.run_daemon()
+            self.assertEqual(r.returncode, 2)
+            self.assertIn("nothing to serve", r.stderr)
         for bad in (["--tcp", "5555"], ["--tcp", "localhost:5555"], ["--tcp", "127.0.0.1:0"], ["--tcp", "127.0.0.1:70000"],
                     ["--tcp", "127.0.0.1"], ["--prop", "a;b=c"], ["--prop", "novalue"], ["extra"], ["--usb-fds", "1,2"]):
             r = self.run_daemon(*bad)
@@ -477,7 +479,8 @@ class Starting(unittest.TestCase):
             r.hello()
             r.close()
             log = d.log_text()
-            self.assertIn("127.0.0.1:%d: Address already in use; trying again" % busy, log)
+            # glibc says "Address already in use", musl "Address in use"
+            self.assertRegex(log, r"127\.0\.0\.1:%d: Address (already )?in use; trying again" % busy)
             self.assertIn("192.0.2.1", log)
             self.assertIsNone(d.proc.poll())
             blocker.close()

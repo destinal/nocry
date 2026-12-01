@@ -15,6 +15,7 @@ What refers to other trees, and would need a look if those move:
 - `docs/adopting-nocry.md` names files of `tools/recovery-build/` and assumes this directory at
   `tools/adbd/`.
 - `docs/adopting-nocry-vm.md`, `notes/nocry-vm-launcher.patch` and `notes/nocry-vm-build-adbd.sh`
-  are for the nocry-vm repository (paths of its `main`); the patch is a proposal, not applied.
+  are for the nocry-vm repository (paths of its `main`); nocry-vm has taken in the patch and
+  the script (2026-12), and they stay here as the record.
 
 The licence is one LICENSE file and the first line of each source file (`SPDX-License-Identifier`).

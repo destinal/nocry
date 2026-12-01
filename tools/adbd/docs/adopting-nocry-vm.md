@@ -1,53 +1,57 @@
-# Adopting nocry-adbd in nocry-vm's emulated printers
+# nocry-adbd in nocry-vm's emulated printers
 
-nocry-vm puts an adb daemon on the ARM printers (the Allwinner T113 boards: Hi, K2, K3, ...)
-when a printer is made with `adb=PATH`, PATH being a built daemon: as `/usr/bin/nocry-adbd`
-behind a procd service on the eMMC boards, and from a USB stick's `auto_exec.sh` as
-`/tmp/nocry-adbd` on the K3. Both start it **without arguments** and expect it to listen on TCP
-5555 of the USB network adapter, which the emulator forwards to the printer's `adb_port`. The
-MIPS printers (Nebula Pad, K1) and the SV08 have no adb entry in `boards.json` and do not use
-the daemon.
+nocry-vm puts nocry-adbd on a printer made with `adb=PATH`, PATH being a built daemon. Since
+2026-12 that covers both families:
 
-The daemon is built from this directory, `tools/adbd` of the nocry repository. It listens
-nowhere unless told, so one of two things is needed.
+| Printers | Built with | Installed as | Started by |
+| --- | --- | --- | --- |
+| ARM (Allwinner T113: Hi, K2, K3, ...) | `tools/hi/build-adbd.sh OUT` | `/usr/bin/nocry-adbd` (eMMC boards), `/tmp/nocry-adbd` from a USB stick's `auto_exec.sh` (K3) | a procd service / the stick's script |
+| MIPS (Ingenic X2000E: Nebula Pad as Ender-3 V3 KE and CR-10 SE; K1, K1 Max, K1C) | `tools/hi/build-adbd.sh --mips OUT` | `/usr/bin/nocry-adbd` in the ext4 overlay (`rootfs_data`) | `/etc/init.d/S09nocry_adbd` (BusyBox, `start-stop-daemon`) |
 
-## Without changing the launcher
+Every start line passes `--tcp 0.0.0.0:5555`, on the emulator's private network; the emulator
+forwards the printer's port 5555 to the host (ARM: through the USB network adapter; MIPS: on
+the printer's own network). The firmware's own `/usr/bin/adbd` on the MIPS printers is left
+alone. The K1C's CFS-C line has no adb: its system is in the kernel's initramfs. The SV08 has
+none either.
 
-Build the daemon with its options compiled in, and give that file to `create`:
+Paths above are nocry-vm's. The daemon's source is this directory, `tools/adbd` of the nocry
+repository; `build-adbd.sh` takes it from `../nocry/tools/adbd` beside nocry-vm by default and
+writes nothing into it.
 
-    make -C NOCRY/tools/adbd O=OUT LDFLAGS=-static CFLAGS="-O2 -s" \
-         CC="zig cc -target arm-linux-musleabihf -mcpu=cortex_a7" DEFAULT_ARGS="--tcp 0.0.0.0:5555"
-    nocry-vm create "NAME" hi shell=on adb=OUT/nocry-adbd
+## The build
 
-This is what was tried (below). `nocry-adbd --version` on such a binary prints
-`without arguments: --tcp 0.0.0.0:5555`.
+`build-adbd.sh` is one `zig cc` line (zig brings musl and is the only tool needed, on Linux,
+macOS and Windows alike): static, musl, `-O2 -s -std=c11`, for `arm-linux-musleabihf`
+(`cortex_a7`) or `mipsel-linux-musleabihf` (`mips32r5+nan2008+fpxx`). The Ingenic kernels refuse
+a legacy-NaN program; the script checks the MIPS build's flags with readelf
+(`0x70001405`: nan2008, MIPS32r5, FP-XX).
 
-## With the launcher saying where to listen (better)
+It also compiles in `DEFAULT_ARGS="--tcp 0.0.0.0:5555"`, so a printer made before the service
+passed the option (one whose service starts the daemon without arguments) works too when the
+new daemon is put there. `nocry-adbd --version` on such a build prints
+`without arguments: --tcp 0.0.0.0:5555`. The same with make:
 
-`notes/nocry-vm-launcher.patch`, against nocry-vm's `main`, not applied anywhere:
+    make -C NOCRY/tools/adbd O=OUT LDFLAGS=-static CC=arm-linux-musleabihf-gcc \
+         DEFAULT_ARGS="--tcp 0.0.0.0:5555"
 
-- `host/core/src/allwinner.rs`, `ADB_SERVICE`: `procd_set_param command /usr/bin/nocry-adbd --tcp 0.0.0.0:5555`
-- `host/core/src/nand.rs`, `AUTO_EXEC`: `/tmp/nocry-adbd --tcp 0.0.0.0:5555`
-- `tools/hi-image.py`, its copy of the service: the same
-- `tools/hi/build-adbd.sh SRC OUT`: SRC becomes `tools/adbd` of a nocry checkout and the script
-  one `zig cc` line (also here as `notes/nocry-vm-build-adbd.sh`); the edits of the android-tools
-  source go. zig is the only tool it needs, on Linux, macOS and Windows alike.
+`make check` under such a build: the test that expects "nothing to serve" without arguments
+skips that part when `--version` names a default, and the test of a busy address accepts both
+glibc's "Address already in use" and musl's "Address in use".
 
-A daemon built without `DEFAULT_ARGS` then works, and one built with them still does. Printers
-made earlier keep the daemon they were made with; the old daemon looks at no argument but a
-first one of `recovery`, so the changed service line does not break a printer whose disk
-still has it (from reading its `main()`, not from a trial).
+`notes/nocry-vm-launcher.patch` and `notes/nocry-vm-build-adbd.sh` are what was proposed
+before; nocry-vm has taken both in (its `9c3bc3f` and earlier). They stay as the record.
 
-Not in the patch, worth a look in `host/core/src/adb.rs`: the launcher's own client offers a
-payload of 4096 bytes. The daemon takes up to 1 MiB; through the emulated USB network adapter
-each message costs a round trip, and a 20 MiB push took 66 s with the launcher's client and 9 s
-with the stock one, which uses large payloads. The client's `shell:` service has no exit
-status; `shell,v2,raw:` has (README, "What it implements").
+## The launcher's client
 
-## What was seen in an emulated printer
+nocry-vm's own client (`host/core/src/adb.rs`, `adbfiles.rs`) offers protocol 0x01000001 with
+1 MiB payloads to nocry-adbd, uses `shell,v2` for exit statuses and `stat_v2`/`ls_v2` for
+listings. The android-tools 4.2.2 daemon of printers made earlier gets 0x01000000 and 4096
+bytes, as before.
 
-A Hi made with `create "adbd test Hi" hi shell=on adb=...` (the `DEFAULT_ARGS` build, static,
-about 100 KB), started with `nocry-vm start` and shown with `nocry-vm-gui --view`, then deleted:
+## What was seen in emulated printers
+
+ARM: a Hi made with `create "adbd test Hi" hi shell=on adb=...` (the `DEFAULT_ARGS` build,
+static, about 100 KB), started with `nocry-vm start` and shown with `nocry-vm-gui --view`:
 
 - the service starts the daemon; the stock client (1.0.41) connects on the forwarded port at
   about 20 s of uptime; `adb devices`: `device`
@@ -56,7 +60,11 @@ about 100 KB), started with `nocry-vm start` and shown with `nocry-vm-gui --view
   `top` draws and leaves with `q`; `exit 5` gives status 5
 - push and pull of a 20 MiB file and of a tree (names with spaces and non-ASCII): md5 equal
   on both sides; `adb ls`; a pull of a missing file fails with the reason
-- the launcher's own client (`nocry-vm adb`, `ls`, `mkdir`, `push`, `pull`, `mv`, `rm`):
-  all work; it speaks protocol version 0x01000000 with 4096-byte payloads and checksums
+- the launcher's own client (`nocry-vm adb`, `ls`, `mkdir`, `push`, `pull`, `mv`, `rm`): all work
 - printer stopped and started again: the client reconnects, a file written before is there
 - no zombies, the daemon at about 0.5 MB resident
+
+MIPS (KE, CR-10 SE, K1 family): shell with exit status and Ctrl+C, push and pull with equal
+SHA-256, restart and reconnect. This directory's tests under `qemu-mipsel` with that build: 51
+of 53 before the two tests above were made tolerant of it; the two failures came from the
+build (musl, `DEFAULT_ARGS`), not from MIPS.

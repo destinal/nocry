@@ -213,8 +213,8 @@ for a board is in [docs/usb-test.md](docs/usb-test.md).
 
 - [docs/usb-test.md](docs/usb-test.md) - testing the USB transport on a real board
 - [docs/adopting-nocry.md](docs/adopting-nocry.md) - for the nocry recovery system (Buildroot, MIPS, USB)
-- [docs/adopting-nocry-vm.md](docs/adopting-nocry-vm.md) - for nocry-vm's emulated printers (ARM, TCP)
-- `notes/` - a proposed patch and build script for nocry-vm, and what the directory expects of its place
+- [docs/adopting-nocry-vm.md](docs/adopting-nocry-vm.md) - for nocry-vm's emulated printers (ARM and MIPS, TCP)
+- `notes/` - the patch and build script nocry-vm has taken in, and what the directory expects of its place
 
 ## Sources
 
