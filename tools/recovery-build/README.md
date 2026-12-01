@@ -46,6 +46,7 @@ The rule that keeps it small: **the interfaces do no work themselves.** The touc
 | `nocry` | `host/` (the desktop tool, built for the board) | the same install engine and checks as on a computer |
 | `nocry-ui` | `ui/` | one C file on LVGL 8.3 (MIT). `nocry-ui --sim SCRIPT` runs it on a PC without screen or touch chip: taps from a script, pictures to files. |
 | `nocry-webd`, `nocry-netd` | `webd/`, `netd/`, `overlay-rescue/usr/share/nocry/web/` | the web server (a small API over the same commands) and the one-file web application it serves; the network service nocry on a computer pairs with |
+| `nocry-adbd` | [`tools/adbd`](../adbd) (MIT) | the adb daemon of both systems: USB (FunctionFS) and this machine's port 5554, no authentication; shell with exit status and window size, push/pull, forwards to the board itself. Replaces Buildroot's Android 4.2 adbd. Not run on a board yet. |
 | `nocry-image` | `tools/` | a range of the storage to an image file and back, with SHA-256, split files for FAT32, write-only-what-differs and read-back |
 | `nocry-rescue-copy` | `tools/` | stores and checks the copies of the rescue image the loader starts, and the kept settings beside them |
 | `nocry-usb`, `nocry-wifi`, `nocry-remote` | `overlay-rescue/usr/sbin/` | shell |

@@ -37,7 +37,7 @@ apply() {
         running nocry-netd && killall nocry-netd 2>/dev/null
         [ -s $CODE ] || { tr -dc 0-9 < /dev/urandom | head -c 6 > $CODE.new && mv $CODE.new $CODE; }
     fi
-    # adb: adbd listens on 127.0.0.1:5554 only; the relay opens it on 5555
+    # adb: nocry-adbd listens on 127.0.0.1:5554 only; the relay opens it on 5555
     if on adb; then
         running nocry-relay || { nocry-relay 5555 5554 >/dev/null 2>&1 & }
     else

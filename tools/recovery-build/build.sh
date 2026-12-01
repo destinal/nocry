@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Reproducible build of the nocry recovery image (RAM-only Linux for Creality Nebula/X2000E):
 #   OUT/nocry-recovery.uImage   gzip uImage @0x80010000: Linux 6.6 (k1-debian) + built-in initramfs
-#                               (busybox, adbd over FunctionFS, ACM console, e2fsprogs, util-linux)
+#                               (busybox, nocry-adbd over FunctionFS, ACM console, e2fsprogs, util-linux)
 # Boot it without touching the eMMC:  nocry fastboot && fastboot boot OUT/nocry-recovery.uImage
 #
 # Usage: tools/recovery-build/build.sh [WORKDIR] [OUTDIR]      (needs docker + git; ~10 GB in WORKDIR)
@@ -53,7 +53,7 @@ if [ -f "$BURNER_OUT/spl-x2000e/spl-x2000e.bin" ] && [ -f "$NOCRYBOOT_OUT/nocryb
 else
   echo "note: loader and boot logo images are not built yet; the rescue system will not be able to install them (tools/build-images.sh builds everything in order)"
 fi
-run() { docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$WORK:/w" -v "$WORK/buildroot:/br" -v "$HERE:/nocry:ro" -v "$REPO/host:/repo/host:ro" -v "$IMAGES:/images:ro" -w /w nocry-recovery-build bash -c "$1"; }
+run() { docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$WORK:/w" -v "$WORK/buildroot:/br" -v "$HERE:/nocry:ro" -v "$REPO/tools/adbd:/adbd:ro" -v "$REPO/host:/repo/host:ro" -v "$IMAGES:/images:ro" -w /w nocry-recovery-build bash -c "$1"; }
 
 # --- sources
 if [ ! -d "$WORK/linux" ]; then
@@ -80,7 +80,9 @@ fi
 # a changed defconfig (e.g. arch/ABI) needs a clean Buildroot build; packages are not rebuilt otherwise
 if ! cmp -s "$HERE/buildroot.defconfig" "$WORK/buildroot/.nocry-defconfig-built" 2>/dev/null && [ -d "$WORK/buildroot/output" ]; then
   echo "buildroot.defconfig changed: clean Buildroot build (~15 min)"
-  run "cd /br && make NOCRY_RECOVERY=/nocry clean >/dev/null"
+  # with the new configuration in place first: the old one may name things that are gone
+  cp "$HERE/buildroot.defconfig" "$WORK/buildroot/configs/nocry_recovery_defconfig"
+  run "cd /br && make -s NOCRY_RECOVERY=/nocry nocry_recovery_defconfig && make NOCRY_RECOVERY=/nocry clean >/dev/null"
 fi
 cp "$HERE/buildroot.defconfig" "$WORK/buildroot/configs/nocry_recovery_defconfig"
 # Buildroot's host tools embed absolute paths: always build it at /br
@@ -111,7 +113,7 @@ if [ "${RESCUE:-0}" = 1 ]; then
   cat "$HERE/buildroot.defconfig" "$HERE/buildroot-rescue.fragment" > "$WORK/buildroot/configs/nocry_rescue_defconfig"
   if ! cmp -s "$WORK/buildroot/configs/nocry_rescue_defconfig" "$WORK/buildroot/.nocry-rescue-defconfig-built" 2>/dev/null && [ -d "$WORK/buildroot/output-rescue" ]; then
     echo "rescue defconfig changed: clean Buildroot build (~15 min)"
-    run "cd /br && make O=/br/output-rescue NOCRY_RECOVERY=/nocry clean >/dev/null"
+    run "cd /br && make -s O=/br/output-rescue NOCRY_RECOVERY=/nocry nocry_rescue_defconfig && make O=/br/output-rescue NOCRY_RECOVERY=/nocry clean >/dev/null"
   fi
   run "cd /br && make -s O=/br/output-rescue NOCRY_RECOVERY=/nocry nocry_rescue_defconfig && make O=/br/output-rescue NOCRY_RECOVERY=/nocry -j\$(nproc) > /w/buildroot-rescue-build.log 2>&1" \
     || { tail -30 "$WORK/buildroot-rescue-build.log"; exit 1; }

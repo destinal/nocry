@@ -14,7 +14,7 @@ refbd() {
 	echo "" > UDC 2>/dev/null
 	killall nocry-fbd 2>/dev/null; sleep 1
 	start_fbd || log "nocry-fbd NOT ready"
-	sleep 2		# adbd re-opens its endpoints after the unbind
+	sleep 2		# from the old adbd, which re-opened its endpoints after the unbind; nocry-adbd keeps them (tools/adbd/docs/usb-test.md part 4, then this can go)
 	for i in $(seq 15); do
 		ls /sys/class/udc | head -n1 > UDC 2>/dev/null && { log "re-bound"; return 0; }
 		sleep 1
@@ -63,18 +63,19 @@ start() {
 	mkdir -p /dev/usb-ffs/adb
 	mountpoint -q /dev/usb-ffs/adb || mount -t functionfs adb /dev/usb-ffs/adb
 	log "functions: $(ls configs/c.1 | tr '\n' ' ')"
-	# Android 4.2 adbd (root, not secure) also listens on 127.0.0.1:5037 and exits if it
-	# can't bind; S40network brings lo up too late, so do it here.
+	# nocry-adbd (tools/adbd): USB, and this machine's port 5554; never the network by itself
+	# (nocry-remote puts a relay in front of 5554 when the owner turns that on). lo is brought
+	# up here so that 5554 listens at once (S40network comes later; the daemon would retry).
 	ifconfig lo 127.0.0.1 up
-	# adbd's stdout/stderr go to the kernel log (nocrymem ring, `fastboot oem dmesg`)
-	( /usr/bin/adbd 2>&1 | while IFS= read -r l; do echo "adbd: $l" > /dev/kmsg; done; log "adbd exited" ) &
+	# its log goes to the kernel log (nocrymem ring, `fastboot oem dmesg`); lines start "nocry-adbd: "
+	( /usr/sbin/nocry-adbd --usb=/dev/usb-ffs/adb --tcp 127.0.0.1:5554 --reboot-cmd reboot 2>&1 | while IFS= read -r l; do echo "$l" > /dev/kmsg; done; log "adbd exited" ) &
 	# adbd writes its descriptors to ep0; the UDC can only be bound after that
 	for i in $(seq 50); do [ -e /dev/usb-ffs/adb/ep1 ] && break; sleep 0.1; done
 	if [ -e /dev/usb-ffs/adb/ep1 ]; then
 		log "adbd ready"
 	else
 		# an unready FunctionFS function makes the whole bind fail: keep the console anyway
-		log "adbd NOT ready ($(pidof adbd || echo 'not running')); binding without adb"
+		log "adbd NOT ready ($(pidof nocry-adbd || echo 'not running')); binding without adb"
 		rm -f configs/c.1/ffs.adb
 	fi
 	mkdir -p /dev/usb-ffs/fb
@@ -92,5 +93,5 @@ start() {
 case "$1" in
 start) start ;;
 refbd) refbd ;;
-stop) echo "" > $G/UDC 2>/dev/null; start-stop-daemon -K -q -x /usr/bin/adbd ;;
+stop) echo "" > $G/UDC 2>/dev/null; killall nocry-adbd 2>/dev/null ;;
 esac

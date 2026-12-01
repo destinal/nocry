@@ -19,6 +19,7 @@ fastboot boot … --cmdline nocry.ums=ro     # also export the eMMC as a USB dis
   - Applied on top of `k1_defconfig` by `kernel-config.sh`.
 - **Image:** a plain gzip uImage at `0x80010000`. The vendor `xImage` self-decompressor at `0x80F00000` would be overwritten by a kernel with an 18.9 MB initramfs.
 - **Userland:** Buildroot 2025.02.20, soft-float glibc, Android 4.2 `adbd` (android-tools) over FunctionFS, busybox, e2fsprogs, util-linux, squashfs-tools. `S30nocry-usb` builds a configfs gadget `1209:0003` (ADB + ACM, optional mass storage), uses the SN as the USB serial, and logs to `/dev/kmsg`.
+- **Since 2026-11-30 the adb daemon is nocry-adbd** ([`tools/adbd`](../tools/adbd)), written for these systems; what this page says about Android 4.2 adbd (port 5037, `lo`) describes the images up to 0.2.0-beta.2.
 - **Debugging without a UART:**
   - `earlycon=nocrymem` writes every kernel message uncached into a ring at `0x0E800000` (`mem=232M` keeps Linux out of it).
   - After BOOT+RESET (not a power cycle), `nocry fastboot && fastboot oem dmesg` prints it.

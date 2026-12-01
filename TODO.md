@@ -20,6 +20,7 @@ Last updated: 2026-11-27.
 
 ## Other hardware checks
 
+- [ ] **nocry-adbd on a board** (`tools/adbd`, replaces Android 4.2 adbd in both images since 2026-11-30). USB was only tested against a stand-in for the kernel. Work through `tools/adbd/docs/usb-test.md` on the Nebula Pad: first bind, `adb devices` / shell / push / pull, pulling the cable, unbind and bind (role change, `S30nocry-usb refbd`). Then: drop the `sleep 2` in `refbd`, and decide whether `nocry-relay` gives way to the daemon's `--listen-file`. `adb reboot bootloader` could become the rescue system's way into USB boot mode (`--reboot-cmd`).
 - [ ] **Windows driver setup against a real board.** Never tested.
 - [ ] **Photo of the Nebula Pad's BOOT/RESET buttons** for the USB boot help (only a K1 schematic exists).
 

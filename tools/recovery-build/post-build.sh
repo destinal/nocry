@@ -10,6 +10,10 @@ sed -i '/# GENERIC_SERIAL/a ::respawn:/bin/sh -c "while [ ! -e /dev/ttyGS0 ]; do
 HERE=$(cd "$(dirname "$0")" && pwd)
 "$HOST_DIR/bin/mipsel-linux-gcc" -O2 -Wall -pthread -o "$T/usr/sbin/nocry-fbd" "$HERE/fbd/nocry-fbd.c" -lcrypto
 "$HOST_DIR/bin/mipsel-linux-strip" "$T/usr/sbin/nocry-fbd"
+# nocry-adbd: the adb daemon (tools/adbd, MIT), in both systems
+rm -f "$T/usr/bin/adbd"      # Buildroot's android-tools adbd, left in an older build tree
+"$HOST_DIR/bin/mipsel-linux-gcc" -O2 -Wall -o "$T/usr/sbin/nocry-adbd" /adbd/src/*.c
+"$HOST_DIR/bin/mipsel-linux-strip" "$T/usr/sbin/nocry-adbd"
 # the board's own repair actions, in the recovery and in the rescue system alike: nocry on a
 # computer reaches them through the service (nocry-do), the rescue pages run them directly
 chmod 755 "$T/usr/sbin/nocry-rescue-do"
