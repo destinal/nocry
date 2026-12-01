@@ -50,7 +50,7 @@ Afterwards: switch the printer off, put a finger on the screen, switch it on, an
 
 The script (`install.sh`, readable in a minute) checks the board before it writes anything: the loader on it must be Creality's or an earlier nocryboot, the partitions must be where the new loader looks for them, and the downloads must match the size and SHA-256 GitHub lists for the release. It says what it is about to do and asks. Creality's loader is kept on the board; every write is read back, and a loader that does not read back right is replaced by the one that was there. Firmware, settings and the identity record are not touched. `sh install.sh --check` only looks. To undo it from a computer: `nocry loader --factory --yes` and `nocry rescue --remove`. Take a backup first if you can.
 
-State: tested against images of a Nebula Pad's storage (the result starts the rescue system in the emulator and is recognised by `nocry loader`), under the busybox shell the firmware has. **Not yet run on a printer.**
+State: tested against copies of a Nebula Pad's and a K1 Max's storage (the result starts the rescue system in the emulator and is recognised by `nocry loader`), under the busybox shell the firmware has. **Not yet run on a printer.** Needs release 0.2.0-beta.3 or later (the first with the K1 family's rescue image and nocryboot 0.6).
 
 ## What it does
 
