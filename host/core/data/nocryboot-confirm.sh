@@ -33,7 +33,7 @@ confirm() {
       nocryboot:try=*)
         dd if=/dev/zero of="$dev" bs=512 seek=1 count=1 2>/dev/null
         sync
-        echo "$(date) $dev: '$note' -> reported success" > "$LOG" 2>/dev/null
+        echo "$(date) $dev: '$note' -> reported success" >> "$LOG" 2>/dev/null
         ;;
     esac
 }

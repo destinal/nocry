@@ -1608,6 +1608,7 @@ private:
             trialWhy->setText(why.isEmpty() ? tr("Requires rootfs_data: the script that reports a successful start is stored there. After a factory reset or clean install, boot the printer once first.")
                               : why == "loader" ? tr("Not available: the boot loader on this board does not count starts (factory loader or an older nocryboot).")
                               : why == "nebulaos" ? tr("Not available: slot %1 holds NebulaOS, which does not report a successful start to nocryboot.").arg(P)
+                              : why == "cfsc" ? tr("Not available: slot %1 holds Creality's CFS-C firmware, which does not report a successful start to nocryboot.").arg(P)
                               : why == "other" ? tr("Not available: slot %1 has no complete firmware to return to.").arg(O)
                               : tr("Not available: slot %1 has no complete firmware.").arg(P));
         };

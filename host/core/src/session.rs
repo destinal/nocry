@@ -1208,6 +1208,9 @@ pub struct SlotInfo {
     /// product name of the firmware ("Ender-3 V3 KE"), "" if no readable system
     pub firmware_name: String,
     pub firmware_version: String,
+    /// the K1 family's newer firmware line (for the CFS-C upgrade): its root file system lives in
+    /// memory and never mounts rootfs_data, so nocry's success report does not run there
+    pub cfsc: bool,
 }
 
 impl SlotInfo {
@@ -1252,6 +1255,17 @@ impl Slots {
                     "slot {} holds NebulaOS, which does not report a successful start to nocryboot (nocry's report script \
                      lives in the rootfs_data overlay, which NebulaOS does not use). A trial would always end by going back to \
                      the other slot. Nothing was changed",
+                    slot.to_uppercase()
+                ),
+            ));
+        }
+        if info.cfsc {
+            return Some((
+                "cfsc",
+                format!(
+                    "slot {} holds Creality's firmware for the CFS-C upgrade, which never runs nocry's success report \
+                     (its system lives in memory and does not use the rootfs_data overlay the report is stored in). \
+                     A trial would always end by going back to the other slot. Nothing was changed",
                     slot.to_uppercase()
                 ),
             ));
@@ -1337,6 +1351,7 @@ fn read_slots(t: &restore::Target) -> Result<(crate::gpt::Gpt, Slots)> {
         if let Some((b, v)) = restore::firmware_in(t, &g, rootfs) {
             s.firmware_name = crate::snmac::product_name_for_ota_board(&b);
             s.firmware_version = v;
+            s.cfsc = restore::cfsc_in(t, &g, rootfs);
         }
         Ok(s)
     };

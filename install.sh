@@ -106,14 +106,6 @@ case "$NOW_KIND" in
   *) die "the boot loader on this board is neither Creality's nor nocryboot. This script does not replace loaders it does not know" ;;
 esac
 case "$NOW_VER" in *doortest*) die "the loader on this board is a test build" ;; esac
-# The K1 family's newer firmware line (the one for the CFS-C upgrade, Linux 5.10, its root file
-# system in memory) is not known to start from nocryboot yet: refused until it is.
-if [ "$FAMILY" = k1 ]; then
-    KREL=${NOCRY_UNAME:-$(uname -r)}
-    case "$KREL" in
-      [5-9].*|[1-9][0-9].*) die "this printer runs Creality's newer firmware line (Linux $KREL, the one for the CFS-C upgrade). nocryboot has not been checked with it yet, so nothing is installed" ;;
-    esac
-fi
 case "$FAMILY" in
   nebula) FAMILY_NAME="Nebula Pad family"; ROOTFS2_AT=527; RESCUE_NAME=nocry-rescue ;;
   k1)     FAMILY_NAME="K1 family"; ROOTFS2_AT=327; RESCUE_NAME=nocry-rescue-k1 ;;      # 300 MiB root file systems there

@@ -751,6 +751,24 @@ pub fn firmware_in(t: &Target, layout: &Gpt, part: &str) -> Option<(String, Stri
     }
 }
 
+/// Does the system in partition `part` belong to the K1 family's newer firmware line (the one
+/// for the CFS-C upgrade)? Its images carry `/etc/hardware`; the older ones do not. Reads only
+/// the parts of the squashfs that answer it.
+pub fn cfsc_in(t: &Target, layout: &Gpt, part: &str) -> bool {
+    let Some(p) = layout.find(part) else { return false };
+    let Ok(sb) = t.read(p.offset(), 4096) else { return false };
+    if &sb[..4] != b"hsqs" {
+        return false;
+    }
+    let used = u64::from_le_bytes(sb[40..48].try_into().unwrap_or_default());
+    if used == 0 || used > p.size() {
+        return false;
+    }
+    let base = p.offset();
+    let img = crate::squashfs::Paged::new(used, |off, len| t.read(base + off, len).ok());
+    crate::squashfs::read_file_from(&img, "etc/hardware", 4096).is_some()
+}
+
 fn boot_looks_valid(t: &Target) -> bool {
     let Ok(b) = t.read(0, XBOOT_END as usize) else { return false };
     Gpt::parse(&b).is_ok()
