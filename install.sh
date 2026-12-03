@@ -68,6 +68,10 @@ say() { printf '%s\n' "$*"; }
 die() { printf '\nnocry install: %s\n' "$*" >&2; [ -n "${CHANGED:-}" ] || printf 'Nothing was changed.\n' >&2; rm -rf "$TMP"; exit 1; }
 need() { command -v "$1" >/dev/null 2>&1 || die "this system has no '$1'"; }
 sha() { sha256sum | cut -c1-64; }
+# standard input's bytes as decimal numbers, one line. Only `od -b`: a small busybox (Creality's
+# CFS-C firmware) has no -A/-t; the offset column is left out and the octal turned into decimal.
+# For a few bytes only (od folds repeated 16-byte lines into "*").
+u8() { od -b | awk '{ for (i = 2; i <= NF; i++) { v = $i; printf "%d ", substr(v, 1, 1) * 64 + substr(v, 2, 1) * 8 + substr(v, 3, 1) } } END { print "" }'; }
 bytes() { wc -c < "$1" | tr -d ' '; }
 # what is on the storage: sectors START COUNT
 rd() { dd if="$DISK" bs=512 skip="$1" count="$2" 2>/dev/null; }
@@ -142,7 +146,7 @@ for n in rootfs rootfs2; do
     s=$(part $n start); z=$(part $n size)
     [ $((z % 2048)) = 0 ] && [ "$z" -ge $((ROOM_MIB * 2 * 2048)) ] || die "partition $n has an unexpected size ($z sectors)"
     if [ "$(rd "$s" 1 | dd bs=1 count=4 2>/dev/null)" = hsqs ]; then
-        used=$(rd "$s" 1 | dd bs=1 skip=40 count=8 2>/dev/null | od -An -tu4 | awk '{ printf "%.0f", $1 + $2 * 4294967296 }')
+        used=$(rd "$s" 1 | dd bs=1 skip=40 count=8 2>/dev/null | u8 | awk '{ v = 0; for (i = 8; i >= 1; i--) v = v * 256 + $i; printf "%.0f", v }')
         [ "$used" -le $(( (z / 2048 - ROOM_MIB) * 1048576 )) ] || die "the system image in $n reaches into the last $ROOM_MIB MiB of its partition; there is no room for the rescue image"
     fi
     ROOM_AT="$ROOM_AT $(( (s + z) / 2048 - ROOM_MIB ))"       # MiB from the start of the storage
@@ -241,7 +245,7 @@ get "$R_URL" "$R_SIZE" "$R_SHA" "$TMP/rescue"
 set -- $(inspect "$TMP/loader.new")
 [ "${1:-}" = nocryboot ] && [ "${2:-}" = "$L_VER" ] && [ "${3:-}" = "$FAMILY" ] || die "the downloaded loader is not nocryboot $L_VER for this board family (it is: $*)"
 grep -qa "restarting in USB boot mode" "$TMP/loader.new" && grep -qa "ota:kernel2" "$TMP/loader.new" && grep -qa "lcm_id=" "$TMP/loader.new" || die "the downloaded loader is not a complete nocryboot"
-[ "$(dd if="$TMP/rescue" bs=1 count=4 2>/dev/null | od -An -tx1 | tr -d ' \n')" = 27051956 ] &&
+[ "$(dd if="$TMP/rescue" bs=1 count=4 2>/dev/null | u8)" = "39 5 25 86 " ] &&
     [ "$(dd if="$TMP/rescue" bs=1 skip=32 count=12 2>/dev/null)" = nocry-rescue ] || die "the downloaded rescue image is not a nocry rescue image"
 # built for this family: the K1 family's image has " k1" at the end of its name, the Nebula's not
 case "$FAMILY:$(dd if="$TMP/rescue" bs=1 skip=32 count=32 2>/dev/null | tr -d '\000')" in
@@ -249,7 +253,7 @@ case "$FAMILY:$(dd if="$TMP/rescue" bs=1 skip=32 count=32 2>/dev/null | tr -d '\
   *) die "the downloaded rescue image is not the one for this board family" ;;
 esac
 # the image's own length field must be that of the file (a loader that finds a shorter or longer one rejects it)
-[ $(( $(dd if="$TMP/rescue" bs=1 skip=12 count=4 2>/dev/null | od -An -tu1 | awk '{ print $1 * 16777216 + $2 * 65536 + $3 * 256 + $4 }') + 64 )) = "$R_SIZE" ] || die "the downloaded rescue image is not complete"
+[ $(( $(dd if="$TMP/rescue" bs=1 skip=12 count=4 2>/dev/null | u8 | awk '{ print $1 * 16777216 + $2 * 65536 + $3 * 256 + $4 }') + 64 )) = "$R_SIZE" ] || die "the downloaded rescue image is not complete"
 
 # the factory loader: kept already, or to be kept now?
 KEEP=
