@@ -4,7 +4,10 @@
 #
 # Run it in a root shell on the printer (ssh, or the serial console), with the printer online:
 #
-#     curl -fsSL https://raw.githubusercontent.com/destinal/nocry/main/install.sh | sh
+#     python3 -c "import urllib.request as u; print(u.urlopen('https://raw.githubusercontent.com/destinal/nocry/main/install.sh').read().decode())" | sh
+#
+# (python3 is on every Klipper printer and checks GitHub's certificate. Some Creality
+# firmware has a program called curl that is not curl, so `curl ... | sh` is not used.)
 #
 # Afterwards: switch the printer off, put a finger on the screen, switch it on (K1 family:
 # switch it on, then touch the screen while the boot logo shows). The rescue system starts
@@ -32,9 +35,14 @@
 #      loader that was there is written again.
 # Nothing else is touched: not the firmware, not the settings, not the identity record.
 #
-#   install.sh [-y] [--check]
-#     -y        do not ask
-#     --check   say what would be done, change nothing
+#   install.sh [-y] [--check] [--insecure]
+#     -y          do not ask
+#     --check     say what would be done, change nothing
+#     --insecure  download with busybox wget, which does not check certificates: only where
+#                 neither python3 with TLS nor a real curl is there
+#
+# Downloads: python3's urllib, else a real curl (both check the certificate, which needs the
+# printer's clock to be right; a clock years behind is set by NTP first if busybox can).
 #
 # To undo: `nocry loader --factory --yes` and `nocry rescue --remove` from a computer.
 set -u
@@ -51,9 +59,9 @@ SPL_SECTORS=48           # 24 KiB
 MARK_SECTOR=1919         # byte 0xefe00: one sector of text saying a factory loader is kept after it
 KEPT_SECTOR=1920         # byte 0xf0000
 
-YES=; CHECK=
+YES=; CHECK=; INSECURE=
 for a in "$@"; do
-    case "$a" in -y|--yes) YES=1 ;; --check) CHECK=1 ;; *) echo "usage: install.sh [-y] [--check]" >&2; exit 2 ;; esac
+    case "$a" in -y|--yes) YES=1 ;; --check) CHECK=1 ;; --insecure) INSECURE=1 ;; *) echo "usage: install.sh [-y] [--check] [--insecure]" >&2; exit 2 ;; esac
 done
 
 say() { printf '%s\n' "$*"; }
@@ -94,6 +102,14 @@ case "$NOW_KIND" in
   *) die "the boot loader on this board is neither Creality's nor nocryboot. This script does not replace loaders it does not know" ;;
 esac
 case "$NOW_VER" in *doortest*) die "the loader on this board is a test build" ;; esac
+# The K1 family's newer firmware line (the one for the CFS-C upgrade, Linux 5.10, its root file
+# system in memory) is not known to start from nocryboot yet: refused until it is.
+if [ "$FAMILY" = k1 ]; then
+    KREL=${NOCRY_UNAME:-$(uname -r)}
+    case "$KREL" in
+      [5-9].*|[1-9][0-9].*) die "this printer runs Creality's newer firmware line (Linux $KREL, the one for the CFS-C upgrade). nocryboot has not been checked with it yet, so nothing is installed" ;;
+    esac
+fi
 case "$FAMILY" in
   nebula) FAMILY_NAME="Nebula Pad family"; ROOTFS2_AT=527; RESCUE_NAME=nocry-rescue ;;
   k1)     FAMILY_NAME="K1 family"; ROOTFS2_AT=327; RESCUE_NAME=nocry-rescue-k1 ;;      # 300 MiB root file systems there
@@ -134,14 +150,46 @@ done
 say "Board: $FAMILY_NAME, $NOW_TEXT, partitions where the loader expects them."
 
 # ---- 2. the newest release ------------------------------------------------------------------
+# How to download. python3's urllib checks the certificate against the system's CA list; so
+# does curl, but only a real one: on Creality's CFS-C firmware /usr/apps/usr/bin/curl is
+# libhv's example client, which takes no curl options. busybox wget does HTTPS without
+# checking the certificate, so it is used only when asked for (--insecure).
+FETCH=
+if command -v python3 >/dev/null 2>&1 && python3 -c 'import ssl, urllib.request' 2>/dev/null; then FETCH=python3
+elif command -v curl >/dev/null 2>&1 && curl --version 2>/dev/null | grep -q '^curl [0-9]'; then FETCH=curl
+elif [ -n "$INSECURE" ] && command -v wget >/dev/null 2>&1; then FETCH=wget
+fi
+CLOCK_OK=
+clock_check() {     # a certificate can only be checked with a clock that is about right
+    [ -n "$CLOCK_OK" ] || [ "$FETCH" = wget ] && return 0
+    if [ "$(date +%Y)" -lt 2026 ] && command -v ntpd >/dev/null 2>&1; then
+        say "The printer's clock says $(date '+%Y-%m-%d'); setting it from the network (NTP)..."
+        ntpd -n -q -p pool.ntp.org >/dev/null 2>&1 || ntpd -n -q -p time.google.com >/dev/null 2>&1
+    fi
+    [ "$(date +%Y)" -ge 2026 ] || die "the printer's clock says $(date '+%Y-%m-%d'), so GitHub's certificate cannot be checked. Set the date (date -s 'YYYY-MM-DD hh:mm') and run this again"
+    CLOCK_OK=1
+}
 fetch() {   # fetch URL FILE
-    if command -v curl >/dev/null 2>&1; then curl -fsSL --retry 2 -o "$2" "$1"
-    else wget -q -O "$2" "$1"; fi
+    [ -n "$FETCH" ] || die "this printer has no way to download with a checked certificate (python3 with TLS, or curl). busybox wget does not check certificates: to use it anyway, run this with --insecure"
+    clock_check
+    case "$FETCH" in
+      python3) python3 -c 'import sys, urllib.request
+r = urllib.request.urlopen(urllib.request.Request(sys.argv[1], headers={"User-Agent": "nocry-install"}), timeout=120)
+open(sys.argv[2], "wb").write(r.read())' "$1" "$2" 2>"$TMP/fetch.err" || { tail -1 "$TMP/fetch.err" >&2; return 1; } ;;
+      curl) curl -fsSL --retry 2 -o "$2" "$1" ;;
+      wget) wget -q -O "$2" "$1" ;;
+    esac
 }
 case "$API" in
   https://*|http://*) fetch "$API" "$TMP/releases.json" || die "GitHub could not be reached (is the printer online? is its clock right?)" ;;
   *) cp "$API" "$TMP/releases.json" || die "no such file: $API" ;;
 esac
+# GitHub pretty-prints its answer for some clients only (curl, wget), not for python3's: the
+# same layout either way, one field per line, before it is read
+if command -v python3 >/dev/null 2>&1; then
+    python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); open(sys.argv[1], "w").write(json.dumps(d, indent=2) + "\n")' "$TMP/releases.json" ||
+        die "unexpected answer from GitHub"
+fi
 # one line for each file of each release: TAG NAME SIZE SHA256 URL (GitHub's answer has one field per line)
 awk -F'"' '
     /^    "tag_name":/ { tag = $4 }

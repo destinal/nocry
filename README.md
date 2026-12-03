@@ -5,7 +5,7 @@ A recovery, backup and firmware-installation tool for Ingenic X2000E-based Creal
 **Rescue system on the printer, in one command.** In a root shell on a Nebula Pad family printer (retail Nebula Pad, Ender-3 V3 KE, CR-10 SE, Ender-5 Max) or a K1 family printer (K1, K1 Max, K1C before 2025, K1 SE); ssh into it while it runs its normal firmware:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/destinal/nocry/main/install.sh | sh
+python3 -c "import urllib.request as u; print(u.urlopen('https://raw.githubusercontent.com/destinal/nocry/main/install.sh').read().decode())" | sh
 ```
 
 Then switch the printer off, hold a finger on the screen and switch it on (K1 family: switch it on and touch the screen while the boot logo shows): the rescue system starts, with no computer needed. What the script checks and how to undo it: [below](#rescue-on-the-printer-without-a-computer).
@@ -43,7 +43,7 @@ Get the latest pre-release from the [releases page](https://github.com/destinal/
 On a Nebula Pad family printer (retail Nebula Pad, Ender-3 V3 KE, CR-10 SE, Ender-5 Max) or a K1 family printer (K1, K1 Max, K1C before 2025, K1 SE) running its normal firmware, one command in a root shell on the printer (ssh) installs the nocryboot loader and the rescue system from the newest release:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/destinal/nocry/main/install.sh | sh
+python3 -c "import urllib.request as u; print(u.urlopen('https://raw.githubusercontent.com/destinal/nocry/main/install.sh').read().decode())" | sh
 ```
 
 Afterwards: switch the printer off, put a finger on the screen, switch it on, and the rescue system starts (touch interface, Wi-Fi, a web application, flash drives). Without the finger the printer starts as before. On the K1 family the screen is capacitive and is asked for a moment once the boot logo is up: switch on, then touch the screen while the logo shows (or keep tapping it from power-on).
@@ -52,9 +52,11 @@ Afterwards: switch the printer off, put a finger on the screen, switch it on, an
 
 <sub>nocry-rescue's home screen on a K1 and on a Nebula Pad, as its PC simulator draws it (`nocry-ui --sim`); the pairing code is made up.</sub>
 
+Why python3 and not `curl ... | sh`: python3 is on every Klipper printer and checks GitHub's certificate, while some Creality firmware has a program called `curl` that is not curl. The script downloads its files the same way (or with a real curl), and needs the printer's clock to be about right for the certificate check; a clock years behind is set from the network first where it can be. Where neither python3 with TLS nor a real curl exists, `sh install.sh --insecure` uses busybox `wget`, which does not check certificates.
+
 The script (`install.sh`, readable in a minute) checks the board before it writes anything: the loader on it must be Creality's or an earlier nocryboot, the partitions must be where the new loader looks for them, and the downloads must match the size and SHA-256 GitHub lists for the release. It says what it is about to do and asks. Creality's loader is kept on the board; every write is read back, and a loader that does not read back right is replaced by the one that was there. Firmware, settings and the identity record are not touched. `sh install.sh --check` only looks. To undo it from a computer: `nocry loader --factory --yes` and `nocry rescue --remove`. Take a backup first if you can.
 
-State: tested against copies of a Nebula Pad's and a K1 Max's storage (the result starts the rescue system in the emulator and is recognised by `nocry loader`), under the busybox shell the firmware has. **Not yet run on a printer.** Needs release 0.2.0-beta.3 or later (the first with the K1 family's rescue image and nocryboot 0.6).
+State: tested against copies of a Nebula Pad's and a K1 Max's storage (the result starts the rescue system in the emulator and is recognised by `nocry loader`), under the busybox shell the firmware has. **Not yet run on a printer.** Needs release 0.2.0-beta.3 or later (the first with the K1 family's rescue image and nocryboot 0.6). K1-family printers on Creality's newer firmware line for the CFS-C upgrade (Linux 5.10) are refused for now: nocryboot has not been checked with that firmware yet.
 
 ## What it does
 
