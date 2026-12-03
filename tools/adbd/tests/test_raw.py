@@ -61,7 +61,7 @@ class RawProtocol(unittest.TestCase):
         r = self.raw(version=V_OLD, maxdata=4096, banner=b"host::\0")
         self.assertEqual((r.version, r.maxdata), (V_OLD, 4096))
         # a C string, as such hosts read it, and the same properties as for anyone
-        self.assertEqual(r.banner, b"device::features=" + FEATURES.encode() + b";\0")
+        self.assertRegex(r.banner, b"^device::nocry\\.instance=[0-9a-f]{32};features=" + FEATURES.encode() + b";\\0$")
         self.assertEqual(r.last_check, sum(r.banner))
         # a shell command: output in pieces of at most 4096, each with its checksum (Stream.pump checks)
         s = r.open("shell:head -c 100000 /dev/zero | tr '\\0' 'x'; echo; echo end")

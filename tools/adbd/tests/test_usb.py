@@ -149,7 +149,8 @@ class Usb(unittest.TestCase):
         g.event(ENABLE)
         self.assertTrue(wait_for(lambda: len(g.pumps()) == 2))
         version, maxdata, banner = g.hello()
-        self.assertEqual((version, maxdata, banner), (0x01000001, 1 << 20, b"device::features=" + FEATURES.encode()))
+        self.assertEqual((version, maxdata), (0x01000001, 1 << 20))
+        self.assertRegex(banner, b"^device::nocry\\.instance=[0-9a-f]{32};features=" + FEATURES.encode() + b"$")
         self.assertEqual(g.run("echo over usb"), b"over usb\n")
 
         # payloads larger than one read: any cut on the way in, at most 16384 a write on the way out,

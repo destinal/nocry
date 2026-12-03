@@ -154,7 +154,7 @@ class Stock(unittest.TestCase):
         r = Raw(self.d.port)
         v, m, banner = r.hello()
         self.assertEqual((v, m), (0x01000001, 1 << 20))
-        self.assertEqual(banner, b"device::features=" + FEATURES.encode())
+        self.assertRegex(banner, b"^device::(nocry\\.instance=[0-9a-f]{32};)?features=" + FEATURES.encode() + b"$")
         r.close()
 
     # ---- shell ----
@@ -487,11 +487,17 @@ class Stock(unittest.TestCase):
                 f.write(b"x")
         dst = os.path.join(self.remote, "long.bin")
         p = self.adb.popen("-s", self.serial, "push", src, dst, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        self.assertTrue(wait_for(lambda: os.path.exists(dst) and os.path.getsize(dst) > (8 << 20), 30), "the push did not start")
+        # it is written under another name beside its place until all of it is there
+        def growing():
+            return [n for n in os.listdir(self.remote) if n.startswith(".long.bin.") and
+                    os.path.getsize(os.path.join(self.remote, n)) > (8 << 20)]
+        self.assertTrue(wait_for(growing, 30), "the push did not start")
+        self.assertFalse(os.path.exists(dst))
         p.kill()
         p.wait()
         self.no_leftovers(15)
         self.assertFalse(os.path.exists(dst))
+        self.assertEqual([n for n in os.listdir(self.remote) if "long.bin" in n], [])
         os.unlink(src)
         self.assertEqual(self.a("shell", "echo still here").stdout, "still here\n")
 

@@ -2,10 +2,10 @@
 /* nocry-adbd: a small adb daemon without authentication, for recovery and development systems.
  * This file: its options and the main loop.
  *
- *   nocry-adbd [--usb[=DIR]] [--tcp ADDR:PORT]... [--listen-file FILE] [--shell PATH]
- *              [--reboot-cmd CMD] [--prop NAME=VALUE]... [--term NAME] [-v] [-q]
+ *   nocry-adbd [--usb[=DIR]] [--tcp ADDR:PORT]... [--listen-file FILE] [--tty DEV[,OPTIONS]]...
+ *              [--shell PATH] [--reboot-cmd CMD] [--prop NAME=VALUE]... [--term NAME] [-v] [-q]
  *
- * At least one of --usb, --tcp and --listen-file; --help says what each is.  It stays in the
+ * At least one of --usb, --tcp, --listen-file and --tty; --help says what each is.  It stays in the
  * foreground and logs to stderr.  SIGHUP reads the listeners file again; SIGTERM ends it. */
 #define _GNU_SOURCE
 #include "adbd.h"
@@ -19,6 +19,7 @@
 #include <string.h>
 #include <sys/resource.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 #define DEFAULT_FFS "/dev/usb-ffs/adb"
@@ -39,7 +40,7 @@ int conn_count(int is_usb)
 {
     int n = 0;
     for (struct conn *c = conns; c; c = c->next)
-        if (!c->dead && !c->is_usb == !is_usb)
+        if (!c->dead && !c->is_tty && !c->is_usb == !is_usb)
             n++;
     return n;
 }
@@ -73,13 +74,20 @@ static void usage(FILE *f)
         "nocry-adbd " ADBD_VERSION " - a small adb daemon WITHOUT AUTHENTICATION: whoever reaches it is\n"
         "the user it runs as.  For recovery and development; never on a network you do not trust.\n"
         "\n"
-        "usage: nocry-adbd [options]     at least one of --usb, --tcp and --listen-file\n"
+        "usage: nocry-adbd [options]     at least one of --usb, --tcp, --listen-file and --tty\n"
         "  --usb[=DIR]        serve USB through the FunctionFS mounted at DIR (" DEFAULT_FFS ")\n"
         "  --tcp ADDR:PORT    listen there, e.g. 127.0.0.1:5554, 0.0.0.0:5555, [::1]:5555;\n"
         "                     may be given several times.  Nothing listens unless asked.\n"
         "  --listen-file FILE more addresses to listen on, one ADDR:PORT a line, read at the start\n"
         "                     and again at SIGHUP: a way to open and close a port while running.\n"
         "                     An address taken out of the file is closed with its connections.\n"
+        "  --tty DEV[,BAUD|max][,checksum]\n"
+        "                     serve a serial line, e.g. /dev/ttyS3 or /dev/ttyS3,921600,checksum: set\n"
+        "                     raw (8N1, no flow control) at BAUD, at the fastest speed the driver\n"
+        "                     takes (max), or at the speed it has.  The daemon sends its CNXN first\n"
+        "                     and a host answers; checksum: every payload carries one (a real\n"
+        "                     cable can lose bytes).  Never the kernel's console or a line a getty\n"
+        "                     has: those are refused.  May be given several times.\n"
         "  --shell PATH       the shell for shell: and exec: (/bin/sh)\n"
         "  --reboot-cmd CMD   what 'adb reboot [TARGET]' runs: sh -c CMD with TARGET as $1.\n"
         "                     Without it reboot: answers that there is none.\n"
@@ -118,11 +126,12 @@ static int valid_prop(const char *p)
 
 static int parse_args(int argc, char **argv)
 {
-    enum { O_USB = 256, O_TCP, O_LISTEN_FILE, O_SHELL, O_REBOOT, O_PROP, O_TERM, O_VERSION, O_HELP, O_USB_FDS };
+    enum { O_USB = 256, O_TCP, O_LISTEN_FILE, O_SHELL, O_REBOOT, O_PROP, O_TERM, O_VERSION, O_HELP, O_USB_FDS, O_TTY };
     static const struct option opts[] = {
         { "usb", optional_argument, 0, O_USB },
         { "tcp", required_argument, 0, O_TCP },
         { "listen-file", required_argument, 0, O_LISTEN_FILE },
+        { "tty", required_argument, 0, O_TTY },
         { "shell", required_argument, 0, O_SHELL },
         { "reboot-cmd", required_argument, 0, O_REBOOT },
         { "prop", required_argument, 0, O_PROP },
@@ -136,6 +145,25 @@ static int parse_args(int argc, char **argv)
     };
     size_t blen = (size_t)snprintf(cfg.banner, sizeof(cfg.banner), "device::");
     int o, transports = 0;
+
+    /* Which daemon this is, the same on every transport and new at every start: a host that
+     * reaches it two ways (a serial line and the network) can tell that it is one daemon. */
+    {
+        uint8_t id[16] = { 0 };
+        int fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
+        if (fd < 0 || read(fd, id, sizeof(id)) != (ssize_t)sizeof(id)) {
+            struct timespec ts;
+            clock_gettime(CLOCK_REALTIME, &ts);
+            put_le64(id, (uint64_t)ts.tv_sec << 30 ^ (uint64_t)ts.tv_nsec);
+            put_le64(id + 8, (uint64_t)getpid());
+        }
+        if (fd >= 0)
+            close(fd);
+        blen += (size_t)snprintf(cfg.banner + blen, sizeof(cfg.banner) - blen, "nocry.instance=");
+        for (size_t i = 0; i < sizeof(id); i++)
+            blen += (size_t)snprintf(cfg.banner + blen, sizeof(cfg.banner) - blen, "%02x", id[i]);
+        blen += (size_t)snprintf(cfg.banner + blen, sizeof(cfg.banner) - blen, ";");
+    }
 
     while ((o = getopt_long(argc, argv, "vqh", opts, NULL)) != -1) {
         switch (o) {
@@ -159,6 +187,17 @@ static int parse_args(int argc, char **argv)
             break;
         case O_LISTEN_FILE:
             tcp_use_file(optarg);
+            transports++;
+            break;
+        case O_TTY:
+            switch (tty_add(optarg)) {
+            case -1:
+                fprintf(stderr, "nocry-adbd: --tty %s: wanted is DEV[,BAUD|max][,checksum], e.g. /dev/ttyS3,921600\n", optarg);
+                return 2;
+            case -2:
+                fprintf(stderr, "nocry-adbd: --tty %s: that line is the kernel's console; adb cannot share it\n", optarg);
+                return 2;
+            }
             transports++;
             break;
         case O_SHELL:
@@ -202,7 +241,7 @@ static int parse_args(int argc, char **argv)
         return 2;
     }
     if (!transports) {
-        fprintf(stderr, "nocry-adbd: nothing to serve: give --usb, --tcp ADDR:PORT or --listen-file FILE (--help)\n");
+        fprintf(stderr, "nocry-adbd: nothing to serve: give --usb, --tcp ADDR:PORT, --listen-file FILE or --tty DEV (--help)\n");
         return 2;
     }
     snprintf(cfg.banner + blen, sizeof(cfg.banner) - blen, "features=" FEATURES);
@@ -263,6 +302,7 @@ int main(int argc, char **argv)
 
         tcp_tick();
         usb_tick();
+        tty_tick();
         for (c = conns; c; c = c->next)
             need += 1 + MAX_STREAMS;
         if (need > ps.cap) {
@@ -278,7 +318,7 @@ int main(int argc, char **argv)
         sig_pi = ps_add(&ps, sig_pipe[0], POLLIN);
         tcp_prepare(&ps);
         usb_prepare(&ps);
-        timeout = tcp_pending() || usb_pending() ? 1000 : -1;
+        timeout = tcp_pending() || usb_pending() || tty_pending() ? 1000 : -1;
         for (c = conns; c; c = c->next)
             if (conn_prepare(c, &ps))
                 timeout = 1000;
@@ -306,7 +346,7 @@ int main(int argc, char **argv)
         for (c = conns; c; c = c->next)
             conn_dispatch(c, &ps);
         for (pc = &conns; (c = *pc);) {
-            if (!c->dead) {
+            if (!c->dead || (c->is_tty && tty_conn_dead(c))) {
                 pc = &c->next;
                 continue;
             }

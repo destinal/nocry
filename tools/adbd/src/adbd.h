@@ -9,7 +9,7 @@
 #include <sys/stat.h>
 #include <poll.h>
 
-#define ADBD_VERSION "0.1.0"
+#define ADBD_VERSION "0.2.0"
 
 /* ---- the transport protocol (protocol.txt) ---- */
 
@@ -97,6 +97,11 @@ struct conn {
     struct conn *next;
     int fd;
     int is_usb;
+    int is_tty;         /* a serial line: never closed, reset in place, resynchronised (tty.c) */
+    int force_checksum; /* tty: answer with the first protocol version, whose payloads carry checksums */
+    int io_gone;        /* tty: the line itself failed (not just what came over it) */
+    long last_rx;       /* tty: when the host's last bytes came */
+    long announce_at;   /* tty: when to say CNXN unasked again */
     int origin; /* the TCP listener it came in through */
     char name[64];
     int online;
@@ -121,6 +126,10 @@ struct pollset {
 int ps_add(struct pollset *ps, int fd, short events);
 
 struct conn *conn_new(int fd, int is_usb, const char *name);
+/* a serial line's: CNXN without having been asked, so that a host knows it may write */
+void conn_announce(struct conn *c);
+/* a serial line's: every stream closed, what was queued dropped, as before the host's CNXN */
+void conn_reset(struct conn *c);
 void conn_free(struct conn *c);
 /* Takes bytes from the host. -1: the connection is to be closed. */
 int conn_feed(struct conn *c, const uint8_t *data, size_t len);
@@ -178,6 +187,12 @@ int tcp_pending(void);
 void tcp_tick(void);
 void tcp_prepare(struct pollset *ps);
 void tcp_dispatch(struct pollset *ps);
+
+int tty_add(const char *spec); /* "DEV[,BAUD|max][,checksum]"; -1: not understood, -2: the kernel's console */
+int tty_wanted(void);
+int tty_pending(void);
+void tty_tick(void);
+int tty_conn_dead(struct conn *c); /* 1: reset in place, it stays */
 
 void usb_use_dir(const char *dir);
 int usb_use_fds(const char *spec); /* "EP0,OUT,IN": descriptors already open (tests, supervisors) */

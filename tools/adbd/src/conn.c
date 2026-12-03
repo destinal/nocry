@@ -112,31 +112,84 @@ static void stream_close(struct conn *c, struct stream *s, int tell_host)
     st_free(&c->st, s);
 }
 
+void conn_reset(struct conn *c);
+
+static size_t banner_for(uint32_t version, char *banner, size_t cap)
+{
+    size_t n = (size_t)snprintf(banner, cap, "%s", cfg.banner);
+    /* Hosts of the first protocol version take the banner for a C string.  The ';' keeps that
+     * zero byte out of the last property for the ones in between, which do not. */
+    if (version < A_VERSION_SKIP_CHECKSUM) {
+        banner[n++] = ';';
+        banner[n++] = 0;
+    }
+    return n;
+}
+
 static void handle_cnxn(struct conn *c)
 {
     const struct amessage *m = &c->msg;
     char banner[sizeof(cfg.banner) + 2];
     size_t n;
 
+    uint32_t ours = c->force_checksum ? A_VERSION_MIN : A_VERSION;
+
     if (m->arg0 < A_VERSION_MIN || m->arg1 < MAX_PAYLOAD_V1) {
         logmsg(LOG_ERR, "%s: CNXN with version %#x, payload %u: not served", c->name, m->arg0, m->arg1);
         c->dead = 1;
         return;
     }
-    if (c->online)
+    if (c->is_tty)
+        conn_reset(c); /* a host on a serial line starts over like this, with or without a session */
+    else if (c->online)
         close_all_streams(c); /* the host started over */
-    c->version = m->arg0 < A_VERSION ? m->arg0 : A_VERSION;
+    c->version = m->arg0 < ours ? m->arg0 : ours;
     c->max_payload = m->arg1 < MAX_PAYLOAD ? m->arg1 : MAX_PAYLOAD;
     c->online = 1;
     logmsg(LOG_INFO, "%s: connected (version %#x, payload %u)", c->name, c->version, c->max_payload);
-    n = (size_t)snprintf(banner, sizeof(banner), "%s", cfg.banner);
-    /* Hosts of the first protocol version take the banner for a C string.  The ';' keeps that
-     * zero byte out of the last property for the ones in between, which do not. */
-    if (c->version < A_VERSION_SKIP_CHECKSUM) {
-        banner[n++] = ';';
-        banner[n++] = 0;
-    }
+    n = banner_for(c->version, banner, sizeof(banner));
     conn_send(c, A_CNXN, c->version, c->max_payload, banner, n);
+}
+
+void conn_announce(struct conn *c)
+{
+    char banner[sizeof(cfg.banner) + 2];
+    uint32_t v = c->force_checksum ? A_VERSION_MIN : A_VERSION;
+    size_t n = banner_for(v, banner, sizeof(banner));
+
+    conn_send(c, A_CNXN, v, MAX_PAYLOAD, banner, n);
+    c->announce_at = now_seconds() + 2;
+}
+
+void conn_reset(struct conn *c)
+{
+    struct outbuf *o, *keep = NULL;
+
+    close_all_streams(c);
+    /* a message that is half written is finished (the host could not find the next one
+     * otherwise); what waits behind it belongs to the session that is over */
+    if (c->out_head && c->out_head->off) {
+        keep = c->out_head;
+        c->out_head = keep->next;
+        keep->next = NULL;
+    }
+    while ((o = c->out_head)) {
+        c->out_head = o->next;
+        free(o);
+    }
+    c->out_head = c->out_tail = keep;
+    c->out_bytes = keep ? keep->len - keep->off : 0;
+    free(c->payload);
+    c->payload = NULL;
+    c->have_hdr = 0;
+    c->hdr_got = 0;
+    c->payload_got = 0;
+    if (c->online)
+        logmsg(LOG_INFO, "%s: session over", c->name);
+    c->online = 0;
+    c->version = A_VERSION_MIN;
+    c->max_payload = MAX_PAYLOAD_V1;
+    c->announce_at = 0; /* say CNXN again at once: a host that was in a session learns it is over */
 }
 
 static void handle_open(struct conn *c)
@@ -255,11 +308,25 @@ int conn_feed(struct conn *c, const uint8_t *data, size_t len)
             len -= take;
             if (c->hdr_got < MSG_HEADER)
                 break;
-            c->hdr_got = 0;
             msg_decode(&c->msg, c->hdr);
             /* CNXN comes before the sizes are agreed: an old host's fits in 4096, as the
              * protocol asks, and nothing larger is taken from a host that has not said hello */
             int bad = msg_check(&c->msg, c->online ? c->max_payload : MAX_PAYLOAD_V1);
+            /* A serial line carries what is not a message too (a console's noise, the tail of
+             * something whose start was missed), and no session yet means only a host's CNXN
+             * counts: anything else is passed over a byte at a time until a header is there.
+             * In a session, a header that is none ends the session first. */
+            if (c->is_tty && (bad || (!c->online && (c->msg.command != A_CNXN || c->msg.arg0 >> 8 != A_VERSION_MIN >> 8)))) {
+                if (c->online) {
+                    logmsg(LOG_ERR, "%s: not a message header (command %#x, length %u); starting over", c->name,
+                           c->msg.command, c->msg.data_length);
+                    conn_reset(c);
+                }
+                memmove(c->hdr, c->hdr + 1, MSG_HEADER - 1);
+                c->hdr_got = MSG_HEADER - 1;
+                continue;
+            }
+            c->hdr_got = 0;
             if (bad) {
                 logmsg(LOG_ERR, "%s: %s (command %#x, length %u)", c->name,
                        bad == -1 ? "not a message header" : "payload too long", c->msg.command, c->msg.data_length);
@@ -290,6 +357,10 @@ int conn_feed(struct conn *c, const uint8_t *data, size_t len)
         if (c->msg.data_length && c->version < A_VERSION_SKIP_CHECKSUM && c->msg.command != A_CNXN &&
             msg_checksum(c->payload, c->msg.data_length) != c->msg.data_check) {
             logmsg(LOG_ERR, "%s: payload checksum wrong", c->name);
+            if (c->is_tty) { /* bytes were lost on the way: the session is over, the line stays */
+                conn_reset(c);
+                continue;
+            }
             return -1;
         }
         if (c->msg.data_length == 0 && c->msg.command == A_OPEN) {
@@ -418,8 +489,11 @@ void conn_dispatch(struct conn *c, struct pollset *ps)
         if (n == 0 || (n < 0 && errno != EAGAIN && errno != EINTR)) {
             logmsg(LOG_INFO, "%s: gone%s%s", c->name, n < 0 ? ": " : "", n < 0 ? strerror(errno) : "");
             c->dead = 1;
+            c->io_gone = 1;
             return;
         }
+        if (n > 0)
+            c->last_rx = now_seconds();
         if (n > 0 && conn_feed(c, buf, (size_t)n) < 0) {
             c->dead = 1;
             return;
@@ -435,6 +509,7 @@ void conn_dispatch(struct conn *c, struct pollset *ps)
             if (errno != EAGAIN) {
                 logmsg(LOG_INFO, "%s: gone: %s", c->name, strerror(errno));
                 c->dead = 1;
+                c->io_gone = 1;
             }
             break;
         }

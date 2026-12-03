@@ -253,12 +253,14 @@ static void do_send(char *path, uint32_t mode, uint32_t flags)
 {
     struct stat st;
     int fd = -1, err = 0, created = 0, is_reg = 0, hole_at_end = 0;
+    static char tmp[SYNC_PATH_MAX + 16]; /* the name it is written under until it is whole */
     const char *what = path;
     char *target = NULL; /* a symbolic link's */
     size_t target_len = 0;
     off_t pos = 0;
     uint32_t mtime = 0;
 
+    tmp[0] = 0;
     if (flags & FLAG_COMPRESSION) {
         what = "compressed transfers are not supported";
         err = -1;
@@ -270,17 +272,42 @@ static void do_send(char *path, uint32_t mode, uint32_t flags)
             err = ENOMEM;
     } else {
         created = lstat(path, &st) < 0;
-        fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, mode & 0777);
-        if (fd < 0 && errno == ENOENT) {
-            make_parents(path);
-            fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, mode & 0777);
+        /* A file (new, or in the place of a file or a symbolic link) is written beside its
+         * place under another name and moved there when all of it has come: a transfer that
+         * breaks leaves what was there, and never half a file that looks whole.  A device, a
+         * pipe and the like are written to as they are; so is a place where no second name
+         * can be made. */
+        if (created || S_ISREG(st.st_mode) || S_ISLNK(st.st_mode)) {
+            const char *slash = strrchr(path, '/');
+            int dirlen = slash ? (int)(slash - path) + 1 : 0;
+            if (snprintf(tmp, sizeof(tmp), "%.*s.%s.XXXXXX", dirlen, path, path + dirlen) < (int)sizeof(tmp)) {
+                fd = mkostemp(tmp, O_CLOEXEC);
+                if (fd < 0 && errno == ENOENT) {
+                    make_parents(path);
+                    snprintf(tmp, sizeof(tmp), "%.*s.%s.XXXXXX", dirlen, path, path + dirlen);
+                    fd = mkostemp(tmp, O_CLOEXEC);
+                }
+            }
+            if (fd >= 0) {
+                is_reg = 1;
+                partial = tmp;
+            } else {
+                tmp[0] = 0;
+            }
         }
-        if (fd < 0)
-            err = errno;
-        else if (fstat(fd, &st) == 0)
-            is_reg = S_ISREG(st.st_mode);
-        if (fd >= 0 && is_reg && created)
-            partial = path;
+        if (fd < 0) {
+            fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, mode & 0777);
+            if (fd < 0 && errno == ENOENT) {
+                make_parents(path);
+                fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, mode & 0777);
+            }
+            if (fd < 0)
+                err = errno;
+            else if (fstat(fd, &st) == 0)
+                is_reg = S_ISREG(st.st_mode);
+            if (fd >= 0 && is_reg && created)
+                partial = path;
+        }
     }
     for (;;) {
         uint8_t h[8];
@@ -346,9 +373,11 @@ static void do_send(char *path, uint32_t mode, uint32_t flags)
         }
         if (close(fd) < 0 && !err)
             err = errno;
+        if (!err && tmp[0] && rename(tmp, path) < 0)
+            err = errno;
         /* a file that was there before, or a device node written to, is not ours to remove */
         if (err && partial)
-            unlink(path);
+            unlink(partial);
         partial = NULL;
     }
     if (err)

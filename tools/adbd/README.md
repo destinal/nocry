@@ -62,13 +62,14 @@ shows what a binary was built with. Such a binary listens on the network by itse
 
 ## Use
 
-    nocry-adbd [options]              at least one of --usb, --tcp and --listen-file
+    nocry-adbd [options]              at least one of --usb, --tcp, --listen-file and --tty
 
 | Option | Meaning |
 |---|---|
 | `--usb[=DIR]` | serve USB through the FunctionFS mounted at DIR (default `/dev/usb-ffs/adb`) |
 | `--tcp ADDR:PORT` | listen there: `127.0.0.1:5554`, `0.0.0.0:5555`, `[::1]:5555`. Numeric addresses only. May be given up to 8 times |
 | `--listen-file FILE` | more addresses to listen on, one `ADDR:PORT` a line; read at the start and again at SIGHUP (below) |
+| `--tty DEV[,BAUD\|max][,checksum]` | serve a serial line, e.g. `/dev/ttyS3,921600,checksum` (below, and [docs/serial.md](docs/serial.md)). Up to 4 times |
 | `--shell PATH` | the shell for `shell:` and `exec:` (default `/bin/sh`) |
 | `--reboot-cmd CMD` | what `adb reboot [TARGET]` runs: `sh -c CMD` with TARGET as `$1`. Without it `adb reboot` prints that none is configured |
 | `--prop NAME=VALUE` | a property for the connection banner, e.g. `ro.product.model=X` (`adb devices -l`). None by default |
@@ -116,6 +117,15 @@ but ignore SIGHUP.)
 of an interface that comes later, a port still in use) is tried again every second; the daemon
 does not give up, and other listeners work meanwhile. Up to 16 hosts at a time.
 
+**Serial line.** `--tty /dev/ttyS3` serves adb on a UART: for a board with no network and no
+USB device port in reach. The protocol is adb's own, with nothing added. The daemon sets the
+line raw itself and **speaks first** (its CNXN, repeated every two seconds until a host
+answers; a host must not write before); a host starts over by sending CNXN again, at any time;
+what is not a message is passed over, and a session that cannot be followed is ended by the
+daemon saying CNXN again, while the line stays open. `,checksum` makes every payload carry
+one, for real cables. The kernel's console and a line a getty has are refused. What a host has
+to do is in [docs/serial.md](docs/serial.md).
+
 **Shell.** Runs as the daemon's user. `HOME` is kept if set (else `/root` for root where that
 exists, else `/`) and is the working directory; `PATH` is kept if set; `SHELL` is the shell;
 `TERM` is the client's, or `--term` with a terminal and `dumb` without. An interactive shell is
@@ -125,8 +135,14 @@ No descriptor of the daemon reaches a command. When a host goes away, what it ra
 (SIGHUP). Children are reaped.
 
 **Privacy.** By default nothing that identifies a board leaves the daemon: the banner is
-`device::features=...` with no product, model, serial number or host name. `--prop` adds what
-you choose.
+`device::nocry.instance=...;features=...` with no product, model, serial number or host name.
+The instance is 32 random hex digits made at each start of the daemon, the same on all its
+transports (so a host that reaches it two ways can tell it is one daemon) and gone at the next
+start. `--prop` adds what you choose.
+
+**Pushed files.** A file is written under another name beside its place (`.NAME.XXXXXX`) and
+moved there when all of it has come: a transfer that breaks leaves what was there before, and
+never half a file under the real name.
 
 ## What it implements
 
@@ -194,6 +210,8 @@ runs, without root and without any network but the loopback interface:
   limits, a host that never reads, the corners of sync and of the shell protocol; and how the
   daemon starts (nothing without options, a listen address that is not there yet, a port
   opened and closed through the listeners file).
+- `tests/test_tty.py` - the serial transport with a pseudo terminal as the cable: see
+  [docs/serial.md](docs/serial.md).
 - `tests/test_usb.py` - the USB transport with socket pairs in the place of FunctionFS' three
   files (`--usb-fds`, an option for this): the exact descriptors, each event, unbind and bind,
   a cable pulled in the middle of a message, garbage, a failing endpoint.
@@ -211,6 +229,7 @@ for a board is in [docs/usb-test.md](docs/usb-test.md).
 
 ## Documents
 
+- [docs/serial.md](docs/serial.md) - adb over a serial line: what a host has to do
 - [docs/usb-test.md](docs/usb-test.md) - testing the USB transport on a real board
 - [docs/adopting-nocry.md](docs/adopting-nocry.md) - for the nocry recovery system (Buildroot, MIPS, USB)
 - [docs/adopting-nocry-vm.md](docs/adopting-nocry-vm.md) - for nocry-vm's emulated printers (ARM and MIPS, TCP)
