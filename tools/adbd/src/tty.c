@@ -14,7 +14,9 @@
  *   is open and raw, the daemon sends its CNXN unasked, and again every two seconds until a host
  *   answers with its own, and after every reset.  The line is never closed again while it works.
  * - Nobody else may be on it.  A line that is the kernel's console, or that another process
- *   has open (a getty), is refused.
+ *   has open (a getty), is refused; the daemon's parent may hold it open, to keep it open
+ *   while the daemon is restarted.
+ * - Messages are small: at most 16 KiB of payload, whatever the host offers.
  * - Bytes can get lost on a real cable.  With ",checksum" the daemon answers with the first
  *   protocol version, in which every payload carries a checksum; a wrong one resets the
  *   connection.  Without it (an emulated UART, which loses nothing) nothing is added.
@@ -130,7 +132,10 @@ static int is_console(const char *dev)
     return 0;
 }
 
-/* Has another process the line open (a getty, a shell)?  Its pid, or 0. */
+/* Has another process the line open (a getty, a shell)?  Its pid, or 0.  The daemon's own
+ * parent does not count: a service loop that keeps the line open across restarts of the daemon
+ * (exec 3<>/dev/ttyS3; while :; do nocry-adbd --tty /dev/ttyS3; done) is the way to make sure
+ * the line is never closed while a host may still write to it. */
 static pid_t other_user(const char *dev)
 {
     char real[PATH_MAX], path[64], link[PATH_MAX];
@@ -142,7 +147,7 @@ static pid_t other_user(const char *dev)
         return 0;
     while (!found && (p = readdir(proc))) {
         pid_t pid = (pid_t)atol(p->d_name);
-        if (pid <= 0 || pid == getpid())
+        if (pid <= 0 || pid == getpid() || pid == getppid())
             continue;
         snprintf(path, sizeof(path), "/proc/%ld/fd", (long)pid);
         if (!(fds = opendir(path)))

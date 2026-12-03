@@ -118,7 +118,7 @@ of an interface that comes later, a port still in use) is tried again every seco
 does not give up, and other listeners work meanwhile. Up to 16 hosts at a time.
 
 **Serial line.** `--tty /dev/ttyS3` serves adb on a UART: for a board with no network and no
-USB device port in reach. The protocol is adb's own, with nothing added. The daemon sets the
+USB device port in reach. The protocol is adb's own, with nothing added (payloads up to 16 KiB there). The daemon sets the
 line raw itself and **speaks first** (its CNXN, repeated every two seconds until a host
 answers; a host must not write before); a host starts over by sending CNXN again, at any time;
 what is not a message is passed over, and a session that cannot be followed is ended by the

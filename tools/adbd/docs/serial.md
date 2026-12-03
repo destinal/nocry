@@ -10,8 +10,9 @@ a UART of the board; on the other end a USB-serial cable, or an emulator's socke
     nocry-adbd --tty /dev/ttyS3 --tcp 0.0.0.0:5555 # the line and the network at once
 
 The protocol on the line is adb's own, unchanged: the same messages, the same services
-(shell with a terminal and window size, exit statuses, sync, forwards), payloads up to 1 MiB,
-and no checksums with a host of protocol version 0x01000001 or later. There is no extra framing.
+(shell with a terminal and window size, exit statuses, sync, forwards), payloads up to 16 KiB
+(the daemon offers and takes no more on a line: larger messages overran the receive buffers of
+some boards' UART drivers, and one lost byte costs a whole message), and no checksums with a host of protocol version 0x01000001 or later. There is no extra framing.
 Up to four lines; each is one host's connection, independent of the others and of TCP and USB.
 
 ## What a host has to do
@@ -19,7 +20,7 @@ Up to four lines; each is one host's connection, independent of the others and o
 A serial line never closes and can carry what is not a message. Four rules cover that.
 
 1. **Do not write before the daemon has.** The daemon opens the line, sets it raw, and sends
-   its CNXN unasked: version, largest payload (1 MiB) and the banner. It repeats that every two
+   its CNXN unasked: version, largest payload (16 KiB) and the banner. It repeats that every two
    seconds until a host answers. Wait for it, then send your own CNXN. (On some of these boards'
    kernels, input that arrives on a UART nobody has open crashes the kernel. The daemon never
    closes the line again while the line works.)
@@ -55,6 +56,11 @@ come, so a transfer that breaks leaves what was there before.
 - Not a line another process has open (a getty, a shell): the daemon logs which process it is
   and tries again every second, so it takes the line once it is free.
 - A line that does not exist yet is waited for the same way.
+- The daemon's own parent may hold the line open, and should where the daemon can be restarted:
+  a daemon that ends closes the line, the host does not learn of it, and its next bytes arrive on
+  a UART nobody has open (rule 1). A service loop that keeps the line open avoids that:
+  `exec 3<>/dev/ttyS3; while :; do nocry-adbd --tty /dev/ttyS3; sleep 1; done`. The new daemon
+  announces itself, with a new instance, and the host starts over (rule 4).
 
 The line is set up with termios by the daemon itself (no `stty` needed): raw, 8 data bits, no
 parity, one stop bit, no flow control (neither RTS/CTS nor XON/XOFF), modem lines ignored and

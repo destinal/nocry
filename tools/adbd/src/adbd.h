@@ -28,6 +28,9 @@
 
 #define MAX_PAYLOAD_V1 4096u         /* what clients of the 2013 era use, and the least we accept */
 #define MAX_PAYLOAD (1024u * 1024u)  /* what current clients offer */
+/* On a serial line: a megabyte in one message overruns the receive buffers of some boards' UART
+ * drivers (seen: a push that died after the first one), and one lost byte costs the whole message */
+#define MAX_PAYLOAD_TTY (16u * 1024u)
 #define MSG_HEADER 24
 
 struct amessage {

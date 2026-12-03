@@ -145,6 +145,8 @@ static void handle_cnxn(struct conn *c)
         close_all_streams(c); /* the host started over */
     c->version = m->arg0 < ours ? m->arg0 : ours;
     c->max_payload = m->arg1 < MAX_PAYLOAD ? m->arg1 : MAX_PAYLOAD;
+    if (c->is_tty && c->max_payload > MAX_PAYLOAD_TTY)
+        c->max_payload = MAX_PAYLOAD_TTY;
     c->online = 1;
     logmsg(LOG_INFO, "%s: connected (version %#x, payload %u)", c->name, c->version, c->max_payload);
     n = banner_for(c->version, banner, sizeof(banner));
@@ -157,7 +159,7 @@ void conn_announce(struct conn *c)
     uint32_t v = c->force_checksum ? A_VERSION_MIN : A_VERSION;
     size_t n = banner_for(v, banner, sizeof(banner));
 
-    conn_send(c, A_CNXN, v, MAX_PAYLOAD, banner, n);
+    conn_send(c, A_CNXN, v, MAX_PAYLOAD_TTY, banner, n);
     c->announce_at = now_seconds() + 2;
 }
 

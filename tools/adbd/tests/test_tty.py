@@ -6,6 +6,7 @@ import os
 import select
 import socket
 import struct
+import subprocess
 import sys
 import time
 import unittest
@@ -112,8 +113,8 @@ class Tty(unittest.TestCase):
         for i in range(0, len(body), 60000):
             msg += b"DATA" + struct.pack("<I", len(body[i:i + 60000])) + body[i:i + 60000]
         msg += b"DONE" + struct.pack("<I", 1700000000)
-        for i in range(0, len(msg), 256 * 1024):
-            s.write(msg[i:i + 256 * 1024])
+        for i in range(0, len(msg), self.r.maxdata):
+            s.write(msg[i:i + self.r.maxdata])
         self.assertEqual(s.read(8), b"OKAY\0\0\0\0")
         s.write(sync_req(b"QUIT", ""))
         s.close()
@@ -139,7 +140,7 @@ class Tty(unittest.TestCase):
     def test_daemon_speaks_first(self):
         t0 = time.time()
         v, m, banner = self.announce()
-        self.assertEqual((v, m), (V_NEW, 1 << 20))
+        self.assertEqual((v, m), (V_NEW, 16384))
         self.assertRegex(banner, b"^device::nocry\\.instance=[0-9a-f]{32};features=")
         # and again while nobody answers, about every two seconds
         v2, m2, banner2 = self.announce(4.0)
@@ -150,7 +151,7 @@ class Tty(unittest.TestCase):
 
     def test_shell_and_files(self):
         v, m, banner = self.hello()
-        self.assertEqual((v, m), (V_NEW, 1 << 20))
+        self.assertEqual((v, m), (V_NEW, 16384))      # small messages on a line, whatever the host offers
         self.assertEqual(self.run_command("echo over the wire"), b"over the wire\n")
         s = self.r.open("shell,v2,raw:echo out; echo err >&2; exit 7")
         data = s.read_all()
@@ -229,20 +230,38 @@ class Tty(unittest.TestCase):
     def test_line_somebody_else_has(self):
         self.d.stop()
         cable = Cable()
-        held = os.open(cable.name, os.O_RDWR | os.O_NOCTTY)   # a getty, as it were
+        # a getty, as it were: another process with the line open
+        other = subprocess.Popen(["sleep", "300"], stdin=open(cable.name, "rb"))
         d = Daemon("--tty", cable.name, tcp=False)
         try:
             self.assertTrue(wait_for(lambda: "has it open" in d.log_text(), 5), d.log_text())
-            self.assertIn("process %d has it open" % os.getpid(), d.log_text())
-            os.close(held)
-            held = None
+            self.assertIn("process %d has it open" % other.pid, d.log_text())
+            other.kill()
+            other.wait()
             r = Raw(sock=cable)
             cable.settimeout(5.0)
             self.assertEqual(r.recv()[0], CNXN)   # taken once it is free
         finally:
-            if held is not None:
-                os.close(held)
+            other.kill()
+            other.wait()
             d.remove()
+            cable.close()
+
+    def test_parent_keeps_the_line_open(self):
+        # a service loop holds the line so that it is never closed between two daemons
+        self.d.stop()
+        cable = Cable()
+        held = os.open(cable.name, os.O_RDWR | os.O_NOCTTY)     # this process starts the daemon
+        try:
+            for _ in range(2):
+                d = Daemon("--tty", cable.name, tcp=False)
+                r = Raw(sock=cable)
+                cable.settimeout(5.0)
+                self.assertEqual(r.recv()[0], CNXN, d.log_text())
+                self.assertNotIn("has it open", d.log_text())
+                d.remove()
+        finally:
+            os.close(held)
             cable.close()
 
 
@@ -306,9 +325,11 @@ class TtyAndTcp(Tty):
     # the inherited tests ran in Tty already
     test_daemon_speaks_first = test_shell_and_files = test_noise_before_the_host = test_host_starts_over = None
     test_bad_header_ends_the_session_not_the_line = test_message_that_stops_half_way = test_line_somebody_else_has = None
+    test_parent_keeps_the_line_open = None
 
 
 # the checksum class repeats only what differs
 for _n in ("test_shell_and_files", "test_noise_before_the_host", "test_host_starts_over",
-           "test_bad_header_ends_the_session_not_the_line", "test_message_that_stops_half_way", "test_line_somebody_else_has"):
+           "test_bad_header_ends_the_session_not_the_line", "test_message_that_stops_half_way", "test_line_somebody_else_has",
+           "test_parent_keeps_the_line_open"):
     setattr(TtyChecksum, _n, None)
