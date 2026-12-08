@@ -1,7 +1,7 @@
 # To do
 
 Open work on nocry, newest state first. Checked items are removed after a while; the history is in git.
-Last updated: 2026-12-01.
+Last updated: 2026-12-08.
 
 ## Needs a board in USB boot mode (minutes each)
 
@@ -25,6 +25,17 @@ Last updated: 2026-12-01.
 - [ ] **K1 test board slot B:** still holds a test build with a shifted picture (Nebula-screen experiment); give it the proper K1 image.
 - [x] **K1-family firmware install on hardware.** 2026-12-01 on the K1 Max board: nocryboot 0.5 installed with the installer (factory loader kept), 1.3.5.22 installed into slot A with `--other-slot` and verified, slot A put on trial for 3 starts; the first start reported success (`nocryboot-confirm.log`: `try=A:left=2 -> reported success`), slot A stays active.
 - [ ] **K1: a repair-in-place install** (the window's default path) on the board, and 2.3.5.34 (the other K1 firmware line).
+
+## Controller chips (`nocry mcu`, `nocry-mcu`; written 2026-12-08, simulated chip only; `docs/mcu.md`)
+
+- [ ] **First run on a K1** (recovery system over USB, board in the printer, printer on): `nocry mcu`, then `nocry mcu backup mcu0` (debug port, nothing written). Compare with scribbler's dump of the same chip.
+- [ ] **The 56-byte reader on a real chip**: `nocry mcu backup noz0` on a K1 (reset line available if it goes wrong), then bed0. Only then on a Nebula Pad printer, which has no reset line.
+- [ ] **Write on a real chip**: `nocry mcu flash mcu0 --firmware --yes` on a K1 (read back over the debug port).
+- [ ] **Does PB28 switch noz0 and bed0** on a K1, or only mcu0? Decides whether the reset line helps for them.
+- [ ] **Page merge in the G30, G21, S06 loaders**: a 56-byte upload must leave the rest of the page (true of G32).
+- [ ] **Serial lines**: Ender-5 Max (unknown), noz0 on the Ender-3 V3 KE.
+- [ ] **Qt window**: a Controller chips dialog (the core functions and `nocry mcu` exist; FFI and GUI not written).
+- [ ] **Rescue screens on a board**: Advanced > Controller chips (simulator only); the web page's Controller chips view (compiled, not run against a chip).
 
 ## Other hardware checks
 

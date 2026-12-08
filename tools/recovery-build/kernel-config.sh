@@ -25,6 +25,9 @@ $C -d INGENIC_EFUSE_X2000 -d INGENIC_EFUSE_WRITABLE
 $C -d FB_INGENIC -d STAGE_CREALITY_LCD -d LOGO -d TRUE_COLOR_LOGO
 # never reset on its own: a reset boots the stock firmware, which wipes the nocrymem log in DDR
 $C -d INGENIC_WDT -d WATCHDOG_HANDLE_BOOT_ENABLED --set-val PANIC_TIMEOUT 0
+# nocry-mcu (docs/mcu.md): the controller chips' reset lines and the K1 mainboard chip's debug
+# port through the GPIO character device, their timing and the bed line's pins through /dev/mem
+$C -e DEVMEM -e GPIO_CDEV
 # USB mass storage (nocry.ums=ro|rw): deeper pipeline than the default 2 x 16 KiB buffers
 $C --set-val USB_GADGET_STORAGE_NUM_BUFFERS 32
 

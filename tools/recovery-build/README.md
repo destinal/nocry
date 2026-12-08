@@ -17,7 +17,7 @@ On the touch screen (480x272, wide by default; a button turns it a quarter turn 
 - **Slots**: see what firmware is in slot A and B, choose which starts, copy one over the other.
 - **Install**: firmware from the internet (Creality's published versions, NebulaOS), downloaded and checked before anything is written.
 - **USB drive**: back up and restore the whole eMMC or single partitions to a flash drive (FAT32, exFAT, NTFS), install a firmware file from the drive, format the drive, eject.
-- **Advanced**: repair (file system checks, storage health, wipe the settings overlay, factory reset) and remote access (nocry over the network, adb over the network, SSH: all off unless turned on).
+- **Advanced**: repair (file system checks, storage health, wipe the settings overlay, factory reset), controller chips (save the flash of the printer's mainboard, tool head and bed microcontrollers, write their programs: [`docs/mcu.md`](../../docs/mcu.md)) and remote access (nocry over the network, adb over the network, SSH: all off unless turned on).
 - **System info**: model, slots, loader, rescue copies; touch calibration; **Updates**: a newer rescue image or nocryboot from this project's releases on GitHub, downloaded and checked (size, SHA-256, and what the file is) before anything is written.
 
 From a phone or computer on the same network: a web application with nearly everything the touch screen has (and file access and firmware upload on top), behind a six-digit pairing code shown on the screen. It is one self-contained page, laid out for phones and for desktop browsers.
@@ -47,6 +47,7 @@ The rule that keeps it small: **the interfaces do no work themselves.** The touc
 | `nocry-ui` | `ui/` | one C file on LVGL 8.3 (MIT). `nocry-ui --sim SCRIPT` runs it on a PC without screen or touch chip: taps from a script, pictures to files. |
 | `nocry-webd`, `nocry-netd` | `webd/`, `netd/`, `overlay-rescue/usr/share/nocry/web/` | the web server (a small API over the same commands) and the one-file web application it serves; the network service nocry on a computer pairs with |
 | `nocry-adbd` | [`tools/adbd`](../adbd) (MIT) | the adb daemon of both systems: USB (FunctionFS) and this machine's port 5554, no authentication; shell with exit status and window size, push/pull, forwards to the board itself. Replaces Buildroot's Android 4.2 adbd. Not run on a board yet. |
+| `nocry-mcu` | `tools/` | the printer's controller chips: find them, save their flash (debug port or a 56-byte reader through their loader), write their programs. In both images. Tests with a simulated chip: `python3 tests/test_mcu.py` (needs `unicorn`) |
 | `nocry-image` | `tools/` | a range of the storage to an image file and back, with SHA-256, split files for FAT32, write-only-what-differs and read-back |
 | `nocry-rescue-copy` | `tools/` | stores and checks the copies of the rescue image the loader starts, and the kept settings beside them |
 | `nocry-usb`, `nocry-wifi`, `nocry-remote` | `overlay-rescue/usr/sbin/` | shell |
@@ -97,7 +98,7 @@ nocry recovery --image tools/recovery-build/out/nocry-rescue.uImage
 
 Run on a Nebula Pad: the touch interface in both layouts, Wi-Fi (join and access point), slots, install from the internet, repair, storing the copies, USB to a computer with the dual-role kernel, a flash drive mounting and a backup to it.
 
-Written and checked only in the PC simulator or against a fake board so far: restore from a flash drive, install from a file on it, format, the remote access options (nocry over the network as a switch, adb over the network, SSH), Wi-Fi off, fixed addresses, the access point's own name and password, the QR code.
+Written and checked only in the PC simulator or against a fake board so far: restore from a flash drive, install from a file on it, format, the remote access options (nocry over the network as a switch, adb over the network, SSH), Wi-Fi off, fixed addresses, the access point's own name and password, the QR code, the controller chips (simulated chip; no printer yet).
 
 K1 family (`nocry-rescue-k1.uImage`, its name ends in " k1"; nocry and the rescue system's own update store only the image of the board's family): device tree `nocry_k1_rescue.dts` with k1-debian's `creality_lcd` panel driver (it finds which of Creality's K1 panels is fitted), the capacitive touch chip (GT9xx or TLSC6x) read by `nocry-ui` through i2c-dev and taken in panel pixels until somebody calibrates, Wi-Fi with the K1's pins. Written from k1-debian's K1 device tree and Creality's driver scripts; not yet run on a K1. USB flash drives stay off there for now (the board stays a USB device).
 

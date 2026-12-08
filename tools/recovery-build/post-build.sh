@@ -22,6 +22,9 @@ rm -f "$T/usr/sbin/nocry-extent"      # its predecessor, left in an older build 
 "$HOST_DIR/bin/mipsel-linux-gcc" -O2 -Wall -o "$T/usr/sbin/nocry-rescue-copy" "$HERE/tools/nocry-rescue-copy.c"
 "$HOST_DIR/bin/mipsel-linux-gcc" -O2 -Wall -o "$T/usr/sbin/nocry-touch" "$HERE/tools/nocry-touch.c"
 "$HOST_DIR/bin/mipsel-linux-strip" "$T/usr/sbin/nocry-rescue-copy" "$T/usr/sbin/nocry-touch"
+# the printer's controller chips: what is there, saving a chip's flash, writing a program (docs/mcu.md)
+"$HOST_DIR/bin/mipsel-linux-gcc" -O2 -Wall -o "$T/usr/sbin/nocry-mcu" "$HERE/tools/nocry-mcu.c" -lz
+"$HOST_DIR/bin/mipsel-linux-strip" "$T/usr/sbin/nocry-mcu"
 
 # nocry-rescue only (its system has the Wi-Fi tools): the network service and the status screen
 if [ -e "$T/usr/sbin/wpa_supplicant" ]; then

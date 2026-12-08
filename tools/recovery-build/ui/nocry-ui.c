@@ -1574,6 +1574,118 @@ static void repair_screen(void)
 	wide(red(button(content, "Factory reset", all_cb, NULL)));
 }
 
+/* ---- the printer's controller chips (nocry-mcu, docs/mcu.md) ------------------------------ */
+static struct mchip { char chip[8], loader[16], app[16], kind[40], read[12], fw[16]; } mchips[6]; static int mchip_count, mchip_pick;
+static char mfiles[40][220]; static int mfile_count, mfile_pick;
+static void mcu_save_yes(void)
+{
+	static char arg[24];
+	snprintf(arg, sizeof arg, "%s:auto", mchips[mchip_pick].chip);
+	job_next = NULL; job_home = 0; job_undo = NULL; job_pop = 0;
+	busy("Starting..."); start(job_started, NULL, "nocry-rescue-do", "mcu-backup", arg, NULL);
+}
+static void mcu_save_cb(lv_event_t *e)
+{
+	struct mchip *c = &mchips[mchip_pick]; char head[60], body[420];
+	(void)e;
+	snprintf(head, sizeof head, "Save %s's flash?", c->chip);
+	if (!strcmp(c->read, "swd"))
+		snprintf(body, sizeof body, "Reads the chip's whole flash (boot loader and program) over its debug port, twice. Nothing is written to the chip. The image goes to nocry-backups/chips on the flash drive; without a drive it is kept until the restart (web page: download).");
+	else
+		snprintf(body, sizeof body, "Reads the chip's whole flash through its boot loader, twice: the first 56 bytes of its program are replaced for the read, then rebuilt and written back. Do not switch off meanwhile. The image goes to nocry-backups/chips on the flash drive; without a drive it is kept until the restart.");
+	ask(head, body, "Save", 0, mcu_save_yes);
+}
+static void mcu_write(const char *src)
+{
+	static char arg[260];
+	snprintf(arg, sizeof arg, "%s:%s", mchips[mchip_pick].chip, src);
+	job_next = NULL; job_home = 0; job_undo = NULL; job_pop = 0;
+	busy("Starting..."); start(job_started, NULL, "nocry-rescue-do", "mcu-flash", arg, NULL);
+}
+static void mcu_fw_yes(void) { mcu_write("firmware"); }
+static void mcu_fw_cb(lv_event_t *e)
+{
+	struct mchip *c = &mchips[mchip_pick]; char head[60], body[420];
+	(void)e;
+	snprintf(head, sizeof head, "Write %s?", c->fw);
+	snprintf(body, sizeof body, "Writes the program the active slot's firmware carries for this chip (%s) into %s, in place of %s. The chip's flash is saved first where it can be. Do not switch off meanwhile.",
+		 c->fw, c->chip, *c->app ? c->app : "nothing");
+	ask(head, body, "Write", 1, mcu_fw_yes);
+}
+static void mcu_file_yes(void) { static char src[240]; snprintf(src, sizeof src, "usb:%s", mfiles[mfile_pick]); mcu_write(src); }
+static void mcu_file_cb(lv_event_t *e)
+{
+	struct mchip *c = &mchips[mchip_pick]; char head[60], body[520]; const char *b;
+	mfile_pick = (int)(intptr_t)lv_event_get_user_data(e);
+	b = strrchr(mfiles[mfile_pick], '/'); b = b ? b + 1 : mfiles[mfile_pick];
+	snprintf(head, sizeof head, "Write this file into %s?", c->chip);
+	snprintf(body, sizeof body, "%s\nA program for another chip or another board revision (by its name) is refused. The chip's flash is saved first where it can be. Do not switch off meanwhile.", b);
+	ask(head, body, "Write", 1, mcu_file_yes);
+}
+static void mcu_files_done(int rc, char *out)
+{
+	char *line, *save = NULL, l2[300]; lv_obj_t *list = NULL; struct mchip *c = &mchips[mchip_pick];
+	modal_close(); mfile_count = 0;
+	if (rc) { text(content, out); return; }
+	for (line = strtok_r(out, "\n", &save); line && mfile_count < 40; line = strtok_r(NULL, "\n", &save)) {
+		char *t1 = strchr(line, '\t'), *t2 = t1 ? strchr(t1 + 1, '\t') : NULL, *b;
+		if (!t2) continue;
+		*t1 = 0; *t2 = 0;
+		if (strncmp(line, c->chip, 4)) continue;		/* another chip's program */
+		if (!list) list = scroll_list();
+		snprintf(mfiles[mfile_count], sizeof mfiles[0], "%s", t2 + 1);
+		b = strrchr(t2 + 1, '/'); b = b ? b + 1 : t2 + 1;
+		snprintf(l2, sizeof l2, "%s   %s", line, amount(atoll(t1 + 1)));
+		entry(list, b, l2, mcu_file_cb, (void *)(intptr_t)mfile_count);
+		mfile_count++;
+	}
+	if (!list) { text(content, "No program for this chip on the drive."); dim(text(content, "Listed are .bin files up to three folders deep that hold a program for this chip: Creality's (from a firmware's usr/share/klipper/fw) and images saved here.")); }
+}
+static void mcu_files_screen(void)
+{
+	char t[40];
+	snprintf(t, sizeof t, "Program for %s", mchips[mchip_pick].chip); set_title(t);
+	busy("Searching the drive..."); start(mcu_files_done, NULL, "nocry-rescue-do", "usb-list", "chips", NULL);
+}
+static void mcu_chip_screen(void)
+{
+	struct mchip *c = &mchips[mchip_pick]; char s[300];
+	set_title(c->chip);
+	snprintf(s, sizeof s, "Boot loader: %s\nProgram: %s\nType: %s\nActive slot's firmware has: %s", c->loader, *c->app ? c->app : "none", c->kind, *c->fw ? c->fw : "no program for it");
+	text(content, s);
+	if (strcmp(c->read, "no")) wide(grey(button(content, LV_SYMBOL_SAVE "  Save flash", mcu_save_cb, NULL)));
+	if (*c->fw) wide(red(button(content, strcmp(c->fw, c->app) ? "Write the firmware's program" : "Write the firmware's program again", mcu_fw_cb, NULL)));
+	wide(red(button(content, LV_SYMBOL_USB "  Write a file from the drive", go_cb, (void *)mcu_files_screen)));
+}
+static void mcu_chip_cb(lv_event_t *e) { mchip_pick = (int)(intptr_t)lv_event_get_user_data(e); go(mcu_chip_screen); }
+static void mcu_done(int rc, char *out)
+{
+	char *b, *next, l1[60], l2[120]; lv_obj_t *list;
+	modal_close(); mchip_count = 0;
+	if (rc) { text(content, *out ? out : "No chip answered."); dim(text(content, "The board must be in the printer and the printer switched on. A chip whose program does not run answers only in the first seconds after power-on.")); return; }
+	list = scroll_list();
+	for (b = out; b && *b && mchip_count < 6; b = next) {
+		struct mchip *c = &mchips[mchip_count];
+		next = strstr(b, "\n\n"); if (next) { *next = 0; next += 2; }
+		if (!*kv(b, "loader")) continue;
+		snprintf(c->chip, sizeof c->chip, "%s", kv(b, "chip")); snprintf(c->loader, sizeof c->loader, "%s", kv(b, "loader"));
+		snprintf(c->app, sizeof c->app, "%s", kv(b, "app")); snprintf(c->kind, sizeof c->kind, "%s", kv(b, "kind"));
+		snprintf(c->read, sizeof c->read, "%s", kv(b, "read")); snprintf(c->fw, sizeof c->fw, "%s", kv(b, "fw"));
+		snprintf(l1, sizeof l1, "%s   %s", c->chip, !strcmp(c->chip, "mcu0") ? "mainboard" : !strcmp(c->chip, "bed0") ? "bed" : "tool head");
+		if (!*c->app) snprintf(l2, sizeof l2, "no program   loader %s", c->loader);
+		else if (*c->fw && strcmp(c->fw, c->app)) snprintf(l2, sizeof l2, "%s   firmware has %s", c->app, c->fw);
+		else snprintf(l2, sizeof l2, "%s   loader %s", c->app, c->loader);
+		entry(list, l1, l2, mcu_chip_cb, (void *)(intptr_t)mchip_count);
+		mchip_count++;
+	}
+}
+static void mcu_screen(void)
+{
+	set_title("Controller chips");
+	busy("Asking the chips...");
+	start(mcu_done, NULL, "nocry-rescue-do", "mcu-scan", NULL);
+}
+
 /* ---- advanced: repair, and reaching the board over the network --------------------------- */
 static void remote_draw(void);
 static void remote_applied(int rc, char *out) { (void)rc; (void)out; modal_close(); remote_draw(); }
@@ -1664,6 +1776,8 @@ static void advanced_screen(void)
 	set_title("Advanced");
 	wide(button(content, LV_SYMBOL_SETTINGS "  Repair", go_cb, (void *)repair_screen));
 	dim(text(content, "Check file systems, eMMC health, wipe the system overlay, factory reset."));
+	wide(button(content, LV_SYMBOL_CHARGE "  Controller chips", go_cb, (void *)mcu_screen));
+	dim(text(content, "The printer's mainboard, tool head and bed chips: save their flash, write their programs."));
 	wide(button(content, LV_SYMBOL_WIFI "  Remote access", go_cb, (void *)remote_screen));
 	dim(text(content, "nocry over the network, ADB over the network, SSH. All off unless turned on."));
 }

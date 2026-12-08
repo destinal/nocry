@@ -404,10 +404,10 @@ index 036492a73..be9a421a5 100644
  
 diff --git a/module_drivers/dts/x2000/nocry_k1_rescue.dts b/module_drivers/dts/x2000/nocry_k1_rescue.dts
 new file mode 100644
-index 000000000..e3b545db8
+index 000000000..980f1e3ec
 --- /dev/null
 +++ b/module_drivers/dts/x2000/nocry_k1_rescue.dts
-@@ -0,0 +1,158 @@
+@@ -0,0 +1,164 @@
 +/*
 + * nocry-rescue for the K1 family (K1, K1 Max, K1C before 2025, K1 SE, Ender-3 V3 ...): the nocry
 + * recovery device tree plus what a touchscreen recovery needs, with the K1 mainboard's pins as
@@ -529,6 +529,12 @@ index 000000000..e3b545db8
 +	};
 +};
 +
++/* the bed chip's serial line (ttyS9), which only this family has */
++&uart9 {
++	pinctrl-names = "default";
++	pinctrl-0 = <&uart9_pb>;
++};
++
 +/* the touch chip's bus: no driver of the kernel's on it, nocry-ui reads the chip itself */
 +&i2c4 {
 +	status = "okay";
@@ -568,16 +574,17 @@ index 000000000..e3b545db8
 +/* USB stays as in the recovery: the board is a device on the Micro-USB socket (adb, nocry) */
 diff --git a/module_drivers/dts/x2000/nocry_nebula.dts b/module_drivers/dts/x2000/nocry_nebula.dts
 new file mode 100644
-index 000000000..571f91aa1
+index 000000000..e91163503
 --- /dev/null
 +++ b/module_drivers/dts/x2000/nocry_nebula.dts
-@@ -0,0 +1,84 @@
+@@ -0,0 +1,129 @@
 +/dts-v1/;
 +/*
 + * nocry recovery: minimal device tree for Creality "Nebula" X2000E boards
 + * (retail Nebula Pad, Ender-3 V3 KE / CR-10 SE / Ender-5 Max pads).
 + * Pins and eMMC settings come from the stock Nebula 4.4 kernel's built-in DTB.
-+ * Only what recovery needs: UART2 console, eMMC (MSC0, 8-bit), USB device mode.
++ * Only what recovery needs: UART2 console, eMMC (MSC0, 8-bit), USB device mode, and the
++ * serial lines of the printer's controller chips.
 + * The eFuse block and the watchdog are disabled on purpose.
 + */
 +#include "x2000.dtsi"
@@ -589,7 +596,10 @@ index 000000000..571f91aa1
 +	compatible = "ingenic,nocry-nebula", "ingenic,x2000";
 +
 +	aliases {
++		serial1 = &uart1;
 +		serial2 = &uart2;
++		serial7 = &uart7;
++		serial9 = &uart9;
 +	};
 +
 +	chosen {
@@ -617,6 +627,47 @@ index 000000000..571f91aa1
 +	pinctrl-names = "default";
 +	pinctrl-0 = <&uart2_pd>;
 +	clocks = <&refclk>, <&clock CLK_GATE_UART2>;
++	clock-names = "baud", "module";
++};
++
++/*
++ * The serial lines of the printer's controller chips, for nocry-mcu (docs/mcu.md). Creality's
++ * kernels have them on the same pins in both board families:
++ *   ttyS1 = UART1 on PC23/PC24   K1 family: the tool head's chip; Nebula Pad family: the
++ *                                printer's mainboard chip, through the pad's ribbon
++ *   ttyS7 = UART7 on PA08/PA09   K1 family: the mainboard's chip; Nebula Pad family: the
++ *                                tool head's chip (CR-10 SE)
++ *   ttyS9 = UART9 on PB30/PB31   K1 family only: the bed's chip. The port is on, but its
++ *                                pins are left alone here: this device tree is also the
++ *                                recovery system's for Nebula boards, which have other
++ *                                things there. nocry-mcu sets them on a K1 (nocry_k1_rescue.dts
++ *                                does it here).
++ * The other lines nocry-mcu uses are plain GPIOs it takes itself, on a K1 only: chip power
++ * PB28, reset PA07, and the mainboard chip's debug port (SWCLK PA06, SWDIO PA10).
++ */
++&uart1_pc {
++	ingenic,pinmux = <&gpc 23 24>;	/* RX and TX only: PC21/PC22 are the screen's */
++};
++&uart1 {
++	compatible = "ingenic,x1000-uart";
++	status = "okay";
++	pinctrl-names = "default";
++	pinctrl-0 = <&uart1_pc>;
++	clocks = <&refclk>, <&clock CLK_GATE_UART1>;
++	clock-names = "baud", "module";
++};
++&uart7 {
++	compatible = "ingenic,x1000-uart";
++	status = "okay";
++	pinctrl-names = "default";
++	pinctrl-0 = <&uart7_pa>;
++	clocks = <&refclk>, <&clock CLK_GATE_UART7>;
++	clock-names = "baud", "module";
++};
++&uart9 {
++	compatible = "ingenic,x1000-uart";
++	status = "okay";
++	clocks = <&refclk>, <&clock CLK_GATE_UART9>;
 +	clock-names = "baud", "module";
 +};
 +

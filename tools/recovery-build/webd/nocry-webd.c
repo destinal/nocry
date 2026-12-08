@@ -369,6 +369,7 @@ static int api_get(struct buf *b, const char *what, const char *p)
 		{ "usb-fw", 0, "usb-list", "fw", 0, 32768 }, { "usb-info", 0, "usb-info", NULL, 1, 2048 },
 		{ "update", 0, "update-check", NULL, 0, 2048 }, { "update-again", 0, "update-check", "again", 0, 2048 },
 		{ "ls", 0, "ls", NULL, 1, 65536 }, { "scan", 1, "scan", NULL, 0, 16384 }, { "saved", 1, "saved", NULL, 0, 1024 },
+		{ "mcu-scan", 0, "mcu-scan", NULL, 0, 4096 }, { "mcu-saved", 0, "mcu-saved", NULL, 1, 1024 }, { "usb-chips", 0, "usb-list", "chips", 0, 32768 },
 	};
 	size_t i; int st; char *t;
 	for (i = 0; i < sizeof gets / sizeof gets[0]; i++) {
@@ -398,6 +399,7 @@ static int api_do(struct buf *b, const char *body, char **away_argv, int *away)
 		{ "update-rescue", 0, "update-rescue", NULL, 0, 0, 512 }, { "update-loader", 0, "update-loader", NULL, 0, 0, 512 },
 		{ "wifi-join", 1, "join", NULL, 7, 1, 0 }, { "wifi-ap", 1, "ap", NULL, 0, 1, 0 }, { "wifi-off", 1, "off", NULL, 0, 1, 0 }, { "wifi-wps", 1, "wps", NULL, 0, 1, 0 },
 		{ "remote-set", 3, "set", NULL, 3, 0, 1024 },
+		{ "mcu-backup", 0, "mcu-backup", NULL, 1, 0, 512 }, { "mcu-flash", 0, "mcu-flash", NULL, 1, 0, 512 },
 	};
 	static char verb[40], arg[7][300]; static char *argv[12];
 	size_t i; int n = 0, k, last = 0, st; char key[4], *t;
@@ -605,6 +607,31 @@ static void serve(int s)
 			free(out);
 		}
 		reply_as(s, "text/plain; charset=utf-8", &b);
+	} else if (is(req, "POST /api/upload-mcu")) {
+		/* a program for one of the printer's controller chips: p is CHIP or CHIP:nobackup */
+		char *data, name[160], safe[128], dest[400], *out; size_t len, i;
+		form(query, "p", path, sizeof path);
+		if (clen > UPLOAD_MAX) puts_(&b, "rc=1\nFile larger than 8 MB.");
+		else if (!upload(req, body, blen, &data, &len, name, sizeof name)) puts_(&b, "rc=1\nNo file selected.");
+		else {
+			char *nb = strchr(path, ':');
+			if (nb) *nb++ = 0;
+			for (i = 0; name[i] && i < sizeof safe - 1; i++) safe[i] = (isalnum((unsigned char)name[i]) || strchr("._-", name[i])) ? name[i] : '_';
+			safe[i] = 0;
+			snprintf(dest, sizeof dest, "%.8s:upload:%s%s", path, safe[0] ? safe : "program.bin", nb && !strcmp(nb, "nobackup") ? ":nobackup" : "");
+			out = feed(doer, "mcu-flash", dest, data, len, &st);
+			puts_(&b, st == 0 ? "rc=0\n" : "rc=1\n");
+			if (st) puts_(&b, out && *out ? out : "The write could not be started.");
+			free(out);
+		}
+		reply_as(s, "text/plain; charset=utf-8", &b);
+	} else if (is(req, "GET /dl/mcu")) {
+		/* the image of a chip saved last (c=mcu0, or mcu0-before: as it was before the last write) */
+		char fn[64]; size_t i;
+		if (!form(query, "c", path, sizeof path)) { redirect(s, "/"); free(b.p); return; }
+		for (i = 0; path[i]; i++) if (!isalnum((unsigned char)path[i]) && path[i] != '-') path[i] = '_';
+		snprintf(fn, sizeof fn, "nocry-%.20s.bin", path);
+		stream(s, fn, "application/octet-stream", doer, "mcu-get", path);
 	} else if (is(req, "GET /dl/logs")) {
 		stream(s, "nocry-board-logs.tar.gz", "application/gzip", doer, "bundle", "logs");
 	} else if (is(req, "GET /dl/config")) {

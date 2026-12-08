@@ -206,9 +206,10 @@ const ICON = {
   slots: '<rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/>', install: '<path d="M12 3v12"/><path d="M7 10l5 5 5-5"/><path d="M4 20h16"/>',
   usb: '<path d="M12 21V6"/><path d="M9 6l3-3 3 3"/><path d="M12 14l-4-2V9"/><path d="M12 17l4-2v-3"/>', files: '<path d="M3 6h7l2 2h9v11H3z"/>',
   repair: '<path d="M14 6a4 4 0 00-5 5l-6 6 3 3 6-6a4 4 0 005-5l-3 3-2-2z"/>', boot: '<path d="M13 2L4 14h7l-1 8 9-12h-7z"/>',
+  chips: '<rect x="7" y="7" width="10" height="10" rx="1"/><path d="M10 3v4M14 3v4M10 17v4M14 17v4M3 10h4M3 14h4M17 10h4M17 14h4"/>',
   remote: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3a14 14 0 010 18"/><path d="M12 3a14 14 0 000 18"/>', system: '<circle cx="12" cy="12" r="9"/><path d="M12 11v6"/><circle cx="12" cy="7.5" r=".6"/>',
 };
-const NAV = [["home", "Overview"], ["wifi", "Wi-Fi"], ["slots", "Slots"], ["install", "Install firmware"], ["usb", "USB drive"], ["files", "Files"], null, ["repair", "Repair"], ["boot", "Boot loader & logo"], ["remote", "Remote access"], ["system", "System"]];
+const NAV = [["home", "Overview"], ["wifi", "Wi-Fi"], ["slots", "Slots"], ["install", "Install firmware"], ["usb", "USB drive"], ["files", "Files"], null, ["repair", "Repair"], ["chips", "Controller chips"], ["boot", "Boot loader & logo"], ["remote", "Remote access"], ["system", "System"]];
 const views = {};
 const view = () => $("#view");
 const head = (t, s) => `<div class="head"><h1>${esc(t)}</h1>${s ? `<span>${esc(s)}</span>` : ""}</div>`;
@@ -529,6 +530,38 @@ views.boot = {
       if (lg && await confirmBox(lg === "nocry" ? "Use the nocry boot logo?" : "Use the firmware's boot logo?", lg === "nocry" ? "Changes only what the screen shows during the first seconds after power-on. The replaced logo is kept on the board. If the screen stays dark after power-on, come back and select the firmware's logo." : "Restores each slot's original boot logo from the copy kept on the board.", "Change boot logo")) { const x = await act("logo", lg); await info(x.rc ? "Failed" : "Done", `<pre>${esc(x.text)}</pre>`); this.show(); }
     };
   },
+};
+
+/* the printer's controller chips: mcu0 on the mainboard, noz0 on the tool head, bed0 under the bed */
+views.chips = {
+  async show() {
+    view().innerHTML = head("Controller chips", "the printer's mainboard, tool head and bed chips: save their flash, write their programs") + '<div class="grid" id="g">' + loading + "</div>";
+    const r = await get("mcu-scan"); if (current !== "chips") return;
+    const chips = r.text.split("\n\n").map(kv).filter(c => c.loader);
+    if (r.rc || !chips.length) { $("#g").innerHTML = `<div class="card wide"><div class="note">${esc(r.text.trim() || "No chip answered.")}</div><p class="dim small">The board must be in the printer and the printer switched on. A chip whose program does not run answers only in the first seconds after power-on.</p><div class="row"><button class="sec" id="again">Ask again</button></div></div>`; $("#again").onclick = () => this.show(); return; }
+    const saved = {}; for (const c of chips) for (const k of [c.chip, c.chip + "-before"]) saved[k] = kv((await get("mcu-saved", k)).text);
+    if (current !== "chips") return;
+    const where = { mcu0: "mainboard", noz0: "tool head", bed0: "bed" };
+    const dl = (k, what) => saved[k].bytes ? `<p class="small"><a href="/dl/mcu?c=${k}">${what}</a> <span class="dim">${esc(saved[k].loader)}, ${esc(saved[k].app || "no program")}, ${size(saved[k].bytes)}; kept until the restart</span></p>` : "";
+    $("#g").innerHTML = chips.map(c => `<div class="card"><h2>${esc(c.chip)} <span class="dim small">${where[c.chip] || ""}</span></h2>
+      <dl class="kv"><dt>Boot loader</dt><dd>${esc(c.loader)}</dd><dt>Program</dt><dd>${esc(c.app || "none")}</dd><dt>Type</dt><dd>${esc(c.kind)}</dd><dt>Active slot's firmware has</dt><dd>${esc(c.fw || "no program for it")}</dd></dl>
+      ${dl(c.chip, "Download the saved image")}${dl(c.chip + "-before", "Download the flash as it was before the last write")}
+      <div class="row">${c.read !== "no" ? `<button class="sec" data-save="${esc(c.chip)}">Save flash</button>` : ""}${c.fw ? `<button class="danger" data-fw="${esc(c.chip)}">Write ${esc(c.fw)}</button>` : ""}<button class="danger" data-up="${esc(c.chip)}">Write a file…</button></div></div>`).join("");
+    $("#g").onclick = async e => {
+      const d = e.target.dataset, c = chips.find(x => x.chip === (d.save || d.fw || d.up)); if (!c) return;
+      if (d.save && await confirmBox(`Save ${c.chip}'s flash?`, c.read === "swd" ? "Reads the chip's whole flash (boot loader and program) over its debug port, twice. Nothing is written to the chip." : "Reads the chip's whole flash through its boot loader, twice: the first 56 bytes of its program are replaced for the read, then rebuilt and written back. <b>Do not switch off meanwhile.</b>", "Save")) { if (await run("mcu-backup", [c.chip + ":auto"])) this.after(); }
+      if (d.fw && await confirmBox(`Write ${c.fw} into ${c.chip}?`, `The program the active slot's firmware carries for this chip, in place of ${esc(c.app || "nothing")}. The chip's flash is saved first where it can be. <b>Do not switch off meanwhile.</b>`, "Write", true)) { if (await run("mcu-flash", [c.chip + ":firmware"])) this.after(); }
+      if (d.up) {
+        const f = await dialog(`<h2>Write a file into ${esc(c.chip)}</h2><p class="dim small">Creality's file for this chip (<code>${esc(c.loader)}-…bin</code>, from a firmware's <code>usr/share/klipper/fw</code>) or an image saved here. A program for another chip or board revision is refused. The chip's flash is saved first where it can be. <b>Do not switch off meanwhile.</b></p><input type="file" id="mf" accept=".bin"><div class="row" style="justify-content:flex-end"><button class="sec" data-v="">Cancel</button><button class="danger" id="mgo">Write</button></div>`, (b, close) => { $("#mgo", b).onclick = () => close($("#mf", b).files[0] || null); });
+        if (!f) return;
+        const fd = new FormData(); fd.append("file", f);
+        const x = await fetch("/api/upload-mcu?p=" + encodeURIComponent(c.chip), { method: "POST", body: fd }).then(reply);
+        if (x.rc) info("Not written", esc(x.text)); else { poll(); this.after(); }
+      }
+    };
+  },
+  /* the page again once the job has ended (its saved images are then there) */
+  after() { const t = setInterval(() => { if (current !== "chips") return clearInterval(t); if (S.job.state && S.job.state !== "running") { clearInterval(t); this.show(); } }, 2000); },
 };
 
 views.remote = {

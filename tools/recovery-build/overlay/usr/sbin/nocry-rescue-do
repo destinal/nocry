@@ -38,10 +38,17 @@
 #   nocry-rescue-do usb-format exfat|fat32         erase the flash drive: one partition with that file system
 #   nocry-rescue-do usb-targets     what can be backed up: "full<TAB>bytes", then "<partition><TAB>bytes" lines
 #   nocry-rescue-do usb-backup full|PARTITION      the whole storage or one partition -> an image on the drive  (a job)
-#   nocry-rescue-do usb-list backups|fw            images / firmware files found on the drive (tab-separated)
+#   nocry-rescue-do usb-list backups|fw|chips      images / firmware files / chip programs found on the drive (tab-separated)
 #   nocry-rescue-do usb-info FILE   what restoring that image would do (key=value lines)
 #   nocry-rescue-do usb-restore FILE               write that image back, verified                               (a job)
 #   nocry-rescue-do fw-check-usb FILE SLOT|KEEP    work out what installing a firmware file on the drive would do (a job)
+#   nocry-rescue-do mcu-scan        the printer's controller chips that answer: chip=, loader=, app=, read=, fw= (blank line between chips)
+#   nocry-rescue-do mcu-backup CHIP[:usb|:auto]    save that chip's whole flash (usb: and onto the flash drive) (a job)
+#   nocry-rescue-do mcu-saved CHIP  what the last mcu-backup of that chip saved: key=value lines, or nothing
+#   nocry-rescue-do mcu-get CHIP    that image, to standard output (CHIP-before: what mcu-flash saved before it wrote)
+#   nocry-rescue-do mcu-flash CHIP:firmware[:nobackup]      write the installed firmware's program for that chip  (a job)
+#   nocry-rescue-do mcu-flash CHIP:upload:NAME[:nobackup]   write standard input (a program file of that name)    (a job)
+#   nocry-rescue-do mcu-flash CHIP:usb:FILE[:nobackup]      write a file on the flash drive                       (a job)
 #   nocry-rescue-do job             the running or last job: state=, what=, done=, total=, message=
 #   nocry-rescue-do cancel          ask the running job to stop at its next safe point
 #
@@ -510,7 +517,14 @@ usb_list() {
             # Creality's update files are 7z archives, .ingenic packages are zip archives
             case "$(dd if="$f" bs=1 count=2 2>/dev/null)" in 7z|PK) printf '%s\t%s\n' "$(ls -l "$f" | awk '{print $5}')" "${f#$USB/}" ;; esac
         done ;;
-      *) echo "usage: nocry-rescue-do usb-list backups|fw" >&2; return 2 ;;
+      chips)      # programs for the controller chips, and saved images of them: version, bytes, path
+        find $USB -maxdepth 3 -type f -iname '*.bin' -size +7k -size -4200k 2>/dev/null | sort | head -80 | while IFS= read -r f; do
+            for o in 512 12800; do     # the version text: at 0x200 of a program, 0x3200 of a whole image
+                v=$(dd if="$f" bs=1 skip=$o count=12 2>/dev/null | tr -cd 'a-z0-9_')
+                case "$v" in ????_???_???) printf '%s\t%s\t%s\n' "$v" "$(ls -l "$f" | awk '{print $5}')" "${f#$USB/}"; break ;; esac
+            done
+        done ;;
+      *) echo "usage: nocry-rescue-do usb-list backups|fw|chips" >&2; return 2 ;;
     esac
 }
 # is the identity record in a whole-storage image that of this board?
@@ -723,6 +737,110 @@ cal_put() {
     rm -f $RUN/cal.new; [ $ok = 0 ] || echo "the calibration could not be saved" >&2; return $ok
 }
 
+# --- the printer's controller chips (nocry-mcu; docs/mcu.md) ----------------------------------
+MCU=${NOCRY_MCU:-/usr/sbin/nocry-mcu}
+MCUDIR=$RUN/nocry-mcu
+mcu() { NOCRY_FAMILY=$(board_family) $MCU "$@"; }
+chip_name() { case "$1" in mcu0|noz0|noz1|bed0) return 0 ;; *) echo "which chip? mcu0, noz0 or bed0" >&2; return 1 ;; esac; }
+# Creality's chip programs in the active slot's firmware (usr/share/klipper/fw): mounted at
+# $RUN/nocry-slot; the folder for this printer is the one named as its model, or K1 on a K1 mainboard
+mcu_fw_on() {
+    MCUFW=
+    a=$(ok getvar:current-slot) || a=a
+    m=$RUN/nocry-slot; mkdir -p $m
+    p=$(part "rootfs$(sfx "$a")") && mount -t squashfs -o ro "$p" $m 2>/dev/null || return 1
+    [ -d $m/usr/share/klipper/fw ] || { umount $m 2>/dev/null; return 1; }
+    rec=; p=$(part sn_mac) && rec=$(dd if="$p" bs=512 count=1 2>/dev/null | tr '\000' '\n' | head -1)
+    model=$(echo "$rec" | cut -d';' -f3)
+    if [ -n "$model" ] && [ -d "$m/usr/share/klipper/fw/$model" ]; then MCUFW="$m/usr/share/klipper/fw/$model"
+    else case "$(echo "$rec" | cut -d';' -f4)" in CR4CU*) [ -d $m/usr/share/klipper/fw/K1 ] && MCUFW=$m/usr/share/klipper/fw/K1 ;; esac; fi
+    [ -n "$MCUFW" ] || { umount $m 2>/dev/null; return 1; }
+}
+mcu_fw_off() { umount $RUN/nocry-slot 2>/dev/null; }
+# the one file for a loader ID there, as Creality's own update picks it: mcu_fw_file LOADER-ID
+mcu_fw_file() { set -- "$MCUFW/$1"-*.bin; [ $# = 1 ] && [ -f "$1" ] && echo "$1"; }
+mcu_scan() {
+    mkdir -p $MCUDIR
+    mcu scan > $MCUDIR/scan.new 2> $MCUDIR/scan.err || { last_line $MCUDIR/scan.err | sed 's/^nocry-mcu: //' >&2; return 1; }
+    fw=; mcu_fw_on && fw=1
+    while IFS= read -r l; do
+        echo "$l"
+        case "$l" in loader=*) [ -n "$fw" ] && f=$(mcu_fw_file "${l#loader=}") && { v=$(basename "$f" .bin); echo "fw=${v#*-}"; echo "fw_file=$(basename "$f")"; } ;; esac
+    done < $MCUDIR/scan.new > $MCUDIR/scan
+    [ -n "$fw" ] && mcu_fw_off
+    rm -f $MCUDIR/scan.new
+    cat $MCUDIR/scan
+}
+# Runs nocry-mcu with the job's progress taken from what it says. mcu_job OUTFILE ARGS...
+mcu_job() {
+    o=$1; shift
+    mcu "$@" > "$o" 2> $MCUDIR/log &
+    np=$!
+    while kill -0 $np 2>/dev/null; do
+        last=$(tail -1 $MCUDIR/log 2>/dev/null | sed 's/^ *//')
+        set -- $(echo "$last" | sed -n 's/.* \([0-9][0-9]*\) of \([0-9][0-9]*\) KiB.*/\1 \2/p')
+        if [ -n "$2" ]; then DONE=$(( $1 << 10 )); TOTAL=$(( $2 << 10 )); fi
+        job_state running "$what" "$DONE" "$TOTAL" "$(echo "$last" | cut -c1-90)"
+        sleep 1
+    done
+    wait $np
+}
+mcu_err() { last_line $MCUDIR/log | sed 's/^nocry-mcu: //'; }
+mcu_untouched() { case "$1" in 2|5) RISK= ;; esac; }     # no answer, or a refused file: the chip is as it was
+do_mcu_save() {     # do_mcu_save CHIP NAME: the chip's flash into $MCUDIR/NAME.bin; 2 = it holds nothing that can be saved
+    rm -f $MCUDIR/$2.bin $MCUDIR/$2.info
+    set -- "$1" "$2"; fwd=
+    if mcu_fw_on; then fwd=1; mcu_job $MCUDIR/$2.out backup --chip "$1" --out $MCUDIR/$2.bin --fw-dir "$MCUFW"; rc=$?; mcu_fw_off
+    else mcu_job $MCUDIR/$2.out backup --chip "$1" --out $MCUDIR/$2.bin; rc=$?; fi
+    [ $rc = 0 ] && [ -s $MCUDIR/$2.bin ] || { MSG=$(mcu_err); mcu_untouched $rc; return ${rc:-1}; }
+    { cat $MCUDIR/$2.out; echo "sha256=$(sha256sum < $MCUDIR/$2.bin | cut -d' ' -f1)"; } | grep -v '^file=' > $MCUDIR/$2.info
+    rm -f $MCUDIR/$2.out
+}
+mcu_usb_copy() {    # mcu_usb_copy NAME: the saved image onto the flash drive; says where in USBNAME
+    d="$USB/$BACKUPS/chips"; mkdir -p "$d" || return 1
+    n="$(sed -n 's/^loader=//p' $MCUDIR/$1.info)-$(sed -n 's/^app=//p' $MCUDIR/$1.info)"; k=1; USBNAME=$n.bin
+    while [ -e "$d/$USBNAME" ]; do
+        cmp -s "$d/$USBNAME" $MCUDIR/$1.bin && return 0       # the same image is there already
+        k=$((k + 1)); USBNAME=$n-$k.bin
+    done
+    cp $MCUDIR/$1.bin "$d/$USBNAME" && sync
+}
+do_mcu_backup() {   # do_mcu_backup CHIP [usb]
+    DONE=0; TOTAL=1; mkdir -p $MCUDIR
+    do_mcu_save "$1" "$1" || return 1
+    kib=$(( $(sed -n 's/^bytes=//p' $MCUDIR/$1.info) >> 10 ))
+    MSG="saved: $(sed -n 's/^loader=//p' $MCUDIR/$1.info), program $(sed -n 's/^app=//p' $MCUDIR/$1.info) ($kib KiB)"
+    if [ "$2" = usb ]; then mcu_usb_copy "$1" && MSG="$MSG, on the drive as $BACKUPS/chips/$USBNAME" || { MSG="read, but it could not be written to the drive"; return 1; }; fi
+    DONE=1; TOTAL=1
+}
+do_mcu_flash() {    # do_mcu_flash CHIP firmware|FILE [nobackup]
+    DONE=0; TOTAL=1; mkdir -p $MCUDIR; kept=
+    if [ "$3" != nobackup ]; then
+        what="Saving $1 first"
+        do_mcu_save "$1" "$1-before"; rc=$?
+        if [ $rc = 0 ]; then
+            kept="the chip's flash as it was is kept until the next restart"
+            usb_on 2>/dev/null && [ "$(usb_val readonly)" != yes ] && mcu_usb_copy "$1-before" && kept="the chip's flash as it was is on the drive as $BACKUPS/chips/$USBNAME"
+        elif [ $rc != 2 ]; then MSG="nothing written: saving the chip first failed ($MSG)"; return 1; fi
+        what="Writing $1"
+    fi
+    f=$2; fwd=
+    if [ "$f" = firmware ]; then
+        mcu_fw_on || { RISK=; MSG="the active slot's firmware holds no programs for this printer's chips"; return 1; }
+        fwd=1
+        id=$(mcu info --chip "$1" 2>$MCUDIR/log | sed -n 's/^loader=//p'); [ -n "$id" ] || { RISK=; MSG=$(mcu_err); mcu_fw_off; return 1; }
+        f=$(mcu_fw_file "$id") || { RISK=; MSG="the active slot's firmware has no program for a $id chip"; mcu_fw_off; return 1; }
+    fi
+    DONE=0; TOTAL=1
+    mcu_job $MCUDIR/flash.out flash --chip "$1" "$f"; rc=$?
+    [ -n "$fwd" ] && mcu_fw_off
+    [ $rc = 0 ] || { MSG=$(mcu_err); mcu_untouched $rc; return 1; }
+    MSG="written: program $(sed -n 's/^app=//p' $MCUDIR/flash.out)"
+    [ "$(sed -n 's/^verified=//p' $MCUDIR/flash.out)" = swd ] && MSG="$MSG, read back and compared"
+    [ -n "$kept" ] && MSG="$MSG; $kept"
+    DONE=1; TOTAL=1
+}
+
 case "$1" in
   usb-status) nocry-usb status ;;
   usb-eject)
@@ -895,6 +1013,40 @@ case "$1" in
             run_job "Factory reset" do_reset all ;;
       *) echo "usage: nocry-rescue-do reset mods|all" >&2; exit 2 ;;
     esac ;;
+  mcu-scan)
+    [ -d $LOCK ] && { echo "a job is running; let it finish first" >&2; exit 1; }
+    mcu_scan ;;
+  mcu-saved) chip_name "${2%-before}" || exit 2; cat $MCUDIR/$2.info 2>/dev/null ;;
+  mcu-get) chip_name "${2%-before}" || exit 2; [ -s $MCUDIR/$2.bin ] || { echo "no image of $2 has been saved since the last restart" >&2; exit 1; }; cat $MCUDIR/$2.bin ;;
+  mcu-backup)
+    c=${2%%:*}; to=; [ "$2" != "$c" ] && to=${2#*:}
+    chip_name "$c" || exit 2
+    # auto: onto the flash drive when one is mounted and can be written, else kept until the restart
+    if [ "$to" = auto ]; then to=; usb_on 2>/dev/null && [ "$(usb_val readonly)" != yes ] && to=usb; fi
+    if [ "$to" = usb ]; then
+        usb_on || exit 1
+        [ "$(usb_val readonly)" = yes ] && { echo "the drive is mounted read-only" >&2; exit 1; }
+    fi
+    RISK="A chip read through its loader holds nocry's 56-byte reader in place of the start of its own program until the read has ended. Run it again."; NOSTOP=1
+    run_job "Saving $c" do_mcu_backup "$c" "$to" ;;
+  mcu-flash)
+    # CHIP:SOURCE[:NAME][:nobackup]
+    c=${2%%:*}; r=${2#*:}; src=${r%%:*}; r=${r#"$src"}; r=${r#:}; nb=
+    case "$r" in nobackup) nb=nobackup; r= ;; *:nobackup) nb=nobackup; r=${r%:nobackup} ;; esac
+    chip_name "$c" || exit 2
+    [ -d $LOCK ] && { echo "another job is still running" >&2; exit 1; }
+    mkdir -p $MCUDIR
+    case "$src" in
+      firmware) f=firmware ;;
+      upload)
+        n=$(basename "$r" | tr -cd 'A-Za-z0-9._-'); [ -n "$n" ] || n=program.bin
+        rm -rf $MCUDIR/upload; mkdir -p $MCUDIR/upload; f=$MCUDIR/upload/$n
+        cat > "$f"; [ -s "$f" ] || { echo "no file was sent" >&2; exit 1; } ;;
+      usb) usb_on || exit 1; usb_file "$r" || exit 1; f=$F; [ -f "$f" ] || { echo "no such file on the drive" >&2; exit 1; } ;;
+      *) echo "usage: nocry-rescue-do mcu-flash CHIP:firmware|upload:NAME|usb:FILE[:nobackup]" >&2; exit 2 ;;
+    esac
+    RISK="The chip's program is incomplete: that part of the printer does not work until a program has been written completely. Run it again."; NOSTOP=1
+    run_job "Writing $c" do_mcu_flash "$c" "$f" "$nb" ;;
   job) cat $JOB 2>/dev/null || echo "state=none" ;;
   cancel) [ -d $LOCK ] && : > $STOP ;;
   *) sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;

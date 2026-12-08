@@ -605,6 +605,124 @@ pub fn board_bundle(what: &str) -> Result<Vec<u8>> {
     do_service()?.board_do("bundle", Some(what), None, Duration::from_secs(300))
 }
 
+// --- the printer's controller chips (nocry-mcu on the board; docs/mcu.md) ---
+
+/// One controller chip of the printer, as its boot loader answers.
+#[derive(Debug, Clone, Default)]
+pub struct McuChip {
+    /// mcu0 (mainboard), noz0 (tool head) or bed0 (bed)
+    pub chip: String,
+    /// The loader's ID, e.g. mcu0_120_G32: chip, board revision, chip type
+    pub loader: String,
+    /// The program's version, e.g. mcu0_004_000; empty when the chip holds none
+    pub app: String,
+    /// The chip type in words
+    pub kind: String,
+    /// How its flash can be saved: "swd" (read only), "loader" (through its loader), "no"
+    pub read: String,
+    /// The version of the program the active slot's firmware carries for this chip, or empty
+    pub fw: String,
+}
+
+/// What a saved image of a chip is.
+#[derive(Debug, Clone, Default)]
+pub struct McuImage {
+    pub loader: String,
+    pub app: String,
+    /// "swd" or "loader"
+    pub method: String,
+    pub data: Vec<u8>,
+}
+
+/// Where the program written into a chip comes from.
+pub enum McuSource<'a> {
+    /// Creality's file for this chip in the active slot's firmware (what the firmware itself would write)
+    Firmware,
+    /// A file: Creality's (named <loader ID>-<version>.bin) or a whole image saved by `mcu_backup`
+    File { name: &'a str, data: &'a [u8] },
+}
+
+fn mcu_service() -> Result<fastboot::Fastboot> {
+    let mut fb = do_service()?;
+    if !fb.getvar("nocry-ext").unwrap_or_default().split(',').any(|e| e == "mcu") {
+        bail!("the recovery system running on this board is too old for this (it has no nocry-mcu); get the current board images");
+    }
+    Ok(fb)
+}
+
+/// Waits for the board's running job; its last message. Shows its progress.
+fn wait_job(fb: &mut fastboot::Fastboot) -> Result<String> {
+    loop {
+        std::thread::sleep(Duration::from_millis(1000));
+        let j = String::from_utf8_lossy(&fb.board_do("job", None, None, Duration::from_secs(60))?).into_owned();
+        let n = |k: &str| kv(&j, k).parse::<u64>().unwrap_or(0);
+        match kv(&j, "state").as_str() {
+            "running" => crate::events::progress(&kv(&j, "what"), n("done"), n("total").max(1), &kv(&j, "message")),
+            "done" => {
+                crate::events::progress_end();
+                return Ok(kv(&j, "message"));
+            }
+            _ => {
+                crate::events::progress_end();
+                bail!("{}", kv(&j, "message"));
+            }
+        }
+    }
+}
+
+/// The controller chips that answer. Each is restarted into its loader and started again.
+pub fn mcu_scan() -> Result<Vec<McuChip>> {
+    let t = String::from_utf8_lossy(&mcu_service()?.board_do("mcu-scan", None, None, Duration::from_secs(180))?).into_owned();
+    Ok(t.split("\n\n")
+        .filter(|b| !kv(b, "loader").is_empty())
+        .map(|b| McuChip { chip: kv(b, "chip"), loader: kv(b, "loader"), app: kv(b, "app"), kind: kv(b, "kind"), read: kv(b, "read"), fw: kv(b, "fw") })
+        .collect())
+}
+
+/// Saves a chip's whole flash, boot loader included. The chip runs its program again afterwards.
+pub fn mcu_backup(chip: &str) -> Result<McuImage> {
+    use sha2::Digest;
+    let mut fb = mcu_service()?;
+    fb.board_do("mcu-backup", Some(chip), None, Duration::from_secs(60))?;
+    wait_job(&mut fb)?;
+    let info = String::from_utf8_lossy(&fb.board_do("mcu-saved", Some(chip), None, Duration::from_secs(60))?).into_owned();
+    let data = fb.board_do("mcu-get", Some(chip), None, Duration::from_secs(300))?;
+    if kv(&info, "bytes").parse::<usize>().ok() != Some(data.len()) || kv(&info, "sha256") != format!("{:x}", sha2::Sha256::digest(&data)) {
+        bail!("the image of {chip} arrived damaged (size or SHA-256 differ from what the board saved)");
+    }
+    Ok(McuImage { loader: kv(&info, "loader"), app: kv(&info, "app"), method: kv(&info, "method"), data })
+}
+
+/// Writes a program into a chip. With `save_first` the board saves the chip's flash before
+/// (kept on the board until it restarts: fetch it with `mcu_saved_before`). What was done.
+pub fn mcu_flash(chip: &str, source: McuSource, save_first: bool) -> Result<String> {
+    let mut fb = mcu_service()?;
+    let nb = if save_first { "" } else { ":nobackup" };
+    match source {
+        McuSource::Firmware => fb.board_do("mcu-flash", Some(&format!("{chip}:firmware{nb}")), None, Duration::from_secs(60))?,
+        McuSource::File { name, data } => {
+            if data.len() > 4 << 20 {
+                bail!("{name} is too large to be a chip's program");
+            }
+            let name: String = name.chars().filter(|c| c.is_ascii_alphanumeric() || "._-".contains(*c)).collect();
+            fb.board_do("mcu-flash", Some(&format!("{chip}:upload:{name}{nb}")), Some(data), Duration::from_secs(120))?
+        }
+    };
+    wait_job(&mut fb)
+}
+
+/// The image the board saved before the last `mcu_flash` of this chip, if it did.
+pub fn mcu_saved_before(chip: &str) -> Result<Option<McuImage>> {
+    let mut fb = mcu_service()?;
+    let key = format!("{chip}-before");
+    let info = String::from_utf8_lossy(&fb.board_do("mcu-saved", Some(&key), None, Duration::from_secs(60))?).into_owned();
+    if kv(&info, "bytes").is_empty() {
+        return Ok(None);
+    }
+    let data = fb.board_do("mcu-get", Some(&key), None, Duration::from_secs(300))?;
+    Ok(Some(McuImage { loader: kv(&info, "loader"), app: kv(&info, "app"), method: kv(&info, "method"), data }))
+}
+
 /// The board family the rescue system on a board must be built for, as the board says:
 /// "nebula" or "k1".
 pub fn rescue_family() -> Result<String> {

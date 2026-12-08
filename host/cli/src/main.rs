@@ -42,6 +42,42 @@ struct Cli {
     cmd: Cmd,
 }
 
+/// The printer's controller chips. The board must be in the printer, and the printer switched on
+#[derive(Subcommand)]
+enum McuCmd {
+    /// List the chips that answer: boot loader ID, program version, and the version the active
+    /// slot's firmware carries for each
+    List,
+    /// Save a chip's whole flash (boot loader and program) to a file. The chip is left as it was
+    Backup {
+        /// mcu0, noz0 or bed0
+        chip: String,
+        /// default: <loader ID>-<program version>.bin in the current folder
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+    },
+    /// Write a program into a chip: FILE is Creality's file for it (<loader ID>-<version>.bin,
+    /// from a firmware's usr/share/klipper/fw) or an image saved by `mcu backup`; --firmware
+    /// takes the file of the active slot's firmware. The chip's flash is saved first.
+    /// Dry run unless --yes
+    Flash {
+        /// mcu0, noz0 or bed0
+        chip: String,
+        file: Option<PathBuf>,
+        /// the program the active slot's firmware carries for this chip
+        #[arg(long, conflicts_with = "file")]
+        firmware: bool,
+        /// do not save the chip's flash first
+        #[arg(long)]
+        no_backup: bool,
+        /// where the chip's flash as it was is saved (default: <loader ID>-<version>-before.bin)
+        #[arg(long)]
+        save: Option<PathBuf>,
+        #[arg(long)]
+        yes: bool,
+    },
+}
+
 /// What the board can do for its own repair (needs the recovery or rescue system of the same version)
 #[derive(Subcommand)]
 enum BoardCmd {
@@ -97,6 +133,12 @@ enum Cmd {
     /// Repair actions run by the board itself: eMMC health, fsck, files, logs, reboot
     #[command(subcommand)]
     Board(BoardCmd),
+    /// The printer's controller chips (mcu0 on the mainboard, noz0 on the tool head, bed0 under
+    /// the bed): without a subcommand, list those that answer
+    Mcu {
+        #[command(subcommand)]
+        cmd: Option<McuCmd>,
+    },
     /// The Wi-Fi of a board running nocry-rescue: show its connection and the networks in range.
     /// --join connects it to a network (it returns to access point mode if that fails);
     /// --own switches it to access point mode (SSID "nocry")
@@ -707,6 +749,80 @@ fn main() -> Result<()> {
                     (st, n) if st == "yes" => println!("rescue image: installed, verified ({n} of 2 copies)"),
                     (st, _) if st == "damaged" => println!("rescue image: checksum mismatch (overwritten); reinstall with --install"),
                     _ => println!("rescue image: not installed (--install installs it)"),
+                }
+            }
+        }
+        Cmd::Mcu { cmd } => {
+            use nocry_core::session as s;
+            let free = |p: PathBuf| -> PathBuf {
+                // never over an earlier image: name-2.bin, name-3.bin ...
+                let (stem, mut k, mut q) = (p.with_extension(""), 1, p.clone());
+                while q.exists() {
+                    k += 1;
+                    q = PathBuf::from(format!("{}-{k}.bin", stem.display()));
+                }
+                q
+            };
+            match cmd.unwrap_or(McuCmd::List) {
+                McuCmd::List => {
+                    let chips = s::mcu_scan()?;
+                    println!("{:<5} {:<13} {:<13} {:<20} {:<16} firmware has", "chip", "loader", "program", "type", "saved by");
+                    for c in &chips {
+                        let read = match c.read.as_str() {
+                            "swd" => "debug port",
+                            "loader" => "its loader",
+                            _ => "cannot be saved",
+                        };
+                        let fw = if c.fw.is_empty() { "-".to_string() } else if c.fw == c.app { format!("{} (the same)", c.fw) } else { c.fw.clone() };
+                        println!("{:<5} {:<13} {:<13} {:<20} {:<16} {fw}", c.chip, c.loader, if c.app.is_empty() { "none" } else { &c.app }, c.kind, read);
+                    }
+                }
+                McuCmd::Backup { chip, output } => {
+                    let img = s::mcu_backup(&chip)?;
+                    let out = output.unwrap_or_else(|| free(PathBuf::from(format!("{}-{}.bin", img.loader, if img.app.is_empty() { "noapp" } else { &img.app }))));
+                    std::fs::write(&out, &img.data).with_context(|| format!("writing {}", out.display()))?;
+                    println!(
+                        "{chip}: {} KiB saved to {} (loader {}, program {}; read {})",
+                        img.data.len() >> 10,
+                        out.display(),
+                        img.loader,
+                        if img.app.is_empty() { "none" } else { &img.app },
+                        if img.method == "swd" { "over the debug port, twice, nothing written to the chip" } else { "through the loader, twice" }
+                    );
+                }
+                McuCmd::Flash { chip, file, firmware, no_backup, save, yes } => {
+                    let data = match &file {
+                        Some(f) => Some(std::fs::read(f).with_context(|| format!("reading {}", f.display()))?),
+                        None if firmware => None,
+                        None => bail!("give a program file, or --firmware for the one of the active slot's firmware"),
+                    };
+                    let chips = s::mcu_scan()?;
+                    let c = chips.iter().find(|c| c.chip == chip).with_context(|| format!("no chip {chip} answers (found: {})", chips.iter().map(|c| c.chip.as_str()).collect::<Vec<_>>().join(", ")))?;
+                    let now = if c.app.is_empty() { "no program" } else { &c.app };
+                    match &file {
+                        Some(f) => println!("{chip} (loader {}) holds {now}; {} would be written", c.loader, f.display()),
+                        None if c.fw.is_empty() => bail!("the active slot's firmware has no program for a {} chip", c.loader),
+                        None => println!("{chip} (loader {}) holds {now}; the firmware's {} would be written", c.loader, c.fw),
+                    }
+                    if !yes {
+                        println!("dry run: nothing written. Add --yes to write{}", if no_backup { "" } else { " (the chip's flash is saved first)" });
+                        return Ok(());
+                    }
+                    let name = file.as_ref().and_then(|f| f.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    let src = match &data {
+                        Some(d) => s::McuSource::File { name: &name, data: d },
+                        None => s::McuSource::Firmware,
+                    };
+                    let r = s::mcu_flash(&chip, src, !no_backup);
+                    // what the board saved before writing comes to this computer, whatever the write did
+                    if !no_backup {
+                        if let Ok(Some(img)) = s::mcu_saved_before(&chip) {
+                            let out = save.unwrap_or_else(|| free(PathBuf::from(format!("{}-{}-before.bin", img.loader, if img.app.is_empty() { "noapp" } else { &img.app }))));
+                            std::fs::write(&out, &img.data).with_context(|| format!("writing {}", out.display()))?;
+                            println!("{chip}: its flash as it was is in {}", out.display());
+                        }
+                    }
+                    println!("{chip}: {}", r?);
                 }
             }
         }
