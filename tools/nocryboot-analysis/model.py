@@ -41,12 +41,17 @@ class _NS2009(_Chip):
         return (z >> 4) if r == self.got[0] else (z & 0xf) << 4
     def read(self):
         v = self.get(self.ptr); self.ptr = -1; return v & 0xff
+# --touch-taps: one entry per reading of the touch points (a finger or not), in order
+_taps = [int(x) for x in args.touch_taps.split(',') if x.strip()] if args.touch_taps else None
+def _finger():
+    if _taps is None: return 1 if args.touch > 0 else 0
+    return _taps.pop(0) if _taps else 0
 class _GT9xx(_Chip):
     def get(self, r):
-        return (0x80 | (1 if args.touch > 0 else 0)) if r == 0x814e else 0
+        return (0x80 | _finger()) if r == 0x814e else 0
 class _TLSC(_Chip):
     def get(self, r):
-        return (1 if args.touch > 0 else 0) if r == 0x02 else 0
+        return _finger() if r == 0x02 else 0
 _chip = args.touch_chip or ('ns2009' if args.family == 'nebula' else 'gt9xx-5d')
 _CHIPS = {}
 if _chip == 'ns2009': _CHIPS[0x48] = _NS2009()

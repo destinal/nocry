@@ -1,0 +1,62 @@
+From: destinal
+Subject: [PATCH] nocryboot 0.7: on the K1, a tap on the screen while the boot logo shows starts
+ the rescue system
+
+A capacitive touch chip that starts with a finger already on the glass can take it for part
+of the empty screen and not report it, so holding the screen from power-on is not reliable on
+the K1. One reading with a finger in the 1.5 s window now counts: a tap does it, and a hold
+still does. A capacitive chip reports points only for a finger it has found. The Nebula Pad build (resistive NS2009) is unchanged.
+---
+diff --git a/common/spl/spl_nocryboot.c b/common/spl/spl_nocryboot.c
+index ac09631..e7976b2 100644
+--- a/common/spl/spl_nocryboot.c
++++ b/common/spl/spl_nocryboot.c
+@@ -115,9 +115,11 @@ int nocryboot_touch_held(void)
+  * power-on.  A capacitive chip takes a finger that is already on the glass while it starts
+  * for part of the empty screen and may not report it, so the screen is not asked once, as on
+  * the Nebula Pad, but for TOUCH_WINDOW_MS while the boot picture shows: touching the screen
+- * then (or tapping it from power-on) is what counts.  Three readings in a row, 20 ms apart,
+- * with a finger on the glass count as held.  If no chip has answered after 400 ms, nothing
+- * is waited for.  Untested on a board: written from the chips' data sheets and Creality's
++ * then is what counts.  One reading with a finger is enough: a tap does it, and a capacitive
++ * chip that took a finger held from power-on for part of the empty screen reports a tap after
++ * it all the same.  A capacitive chip reports touch points only for a finger it has found (a
++ * new frame, 1 to 10 points), so one reading needs no second opinion as the resistive NS2009's
++ * pressure does.  If no chip has answered after 400 ms, nothing is waited for.  Untested on a board: written from the chips' data sheets and Creality's
+  * drivers (gt9xx_touch.sh, tlsc6x.sh).
+  */
+ #define TOUCH_WINDOW_MS	1500
+@@ -169,7 +171,7 @@ static int t_touch(void)
+ 
+ int nocryboot_touch_held(void)
+ {
+-	int ms, n = 0, t, seen = 0;
++	int ms, t, seen = 0;
+ 
+ 	t_setup();
+ 	for (ms = 0; ms < TOUCH_WINDOW_MS; ms += 20) {
+@@ -178,10 +180,8 @@ int nocryboot_touch_held(void)
+ 			seen = 1;
+ 		else if (!seen && ms >= 400)
+ 			return 0;
+-		if (t == 1 && ++n >= 3)
++		if (t == 1)
+ 			return 1;
+-		if (t == 0)
+-			n = 0;
+ 		udelay(20000);
+ 	}
+ 	return 0;
+diff --git a/include/configs/nocryboot.h b/include/configs/nocryboot.h
+index 0dccf4d..3e1c876 100644
+--- a/include/configs/nocryboot.h
++++ b/include/configs/nocryboot.h
+@@ -21,7 +21,7 @@
+ #ifdef CONFIG_NOCRYBOOT_DOOR_TEST
+ #define NOCRYBOOT_VERSION	"0.1-doortest"	/* never installed: it only opens the door */
+ #else
+-#define NOCRYBOOT_VERSION	"0.6"
++#define NOCRYBOOT_VERSION	"0.7"
+ #endif
+ 
+ #define CONFIG_ROOTFS_SQUASHFS

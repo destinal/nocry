@@ -29,6 +29,7 @@ ap.add_argument('--family', choices=['nebula', 'k1'], default='nebula', help='wh
 ap.add_argument('--copy-a-to-b', action='store_true', help='read slot B (rtos2, kernel2) from slot A')
 ap.add_argument('--console-input', default='', help='characters waiting at the serial console, e.g. "\\x1b\\x1b\\x1b"'); ap.add_argument('--ram-mb', type=int, default=256)
 ap.add_argument('--touch', type=int, default=0, help='a finger on the screen: the pressure the NS2009 reports (0 = none, about 2200 = a finger); for the capacitive chips anything above 0 is a finger')
+ap.add_argument('--touch-taps', default='', help='capacitive chips: what each reading of the chip finds, in order, e.g. "1,0,0,1,0,1" for taps (1 = a finger); after the list, no finger. Overrides --touch')
 ap.add_argument('--touch-chip', choices=['ns2009', 'gt9xx-5d', 'gt9xx-14', 'tlsc6x', 'none'], help='the touch chip on I2C4 (default: ns2009 for --family nebula, gt9xx-5d for k1)')
 ap.add_argument('--limit', type=int, default=400_000_000); ap.add_argument('-o', default='trace.txt')
 args = ap.parse_args()
