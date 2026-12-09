@@ -57,14 +57,15 @@
 
 /* The 56-byte program, nocry-mcu-peek.S assembled at 0x08003000 (Thumb-1, so it also runs on
  * a Cortex-M0+/M23): sends memory on the loader's serial port, then restarts the chip.
- * Filled in before the upload: the words at 0x24 (serial port base), 0x28 (end address) and
- * 0x2C (minus the length); the halfwords at 0x10 (str r2,[r0,#DATA]) and 0x12 (ldr r3,[r0,#STAT]). */
+ * Filled in before the upload: the words at 0x24 (serial port base), 0x2C (end address) and
+ * 0x30 (minus the length); the halfwords at 0x12 (str r2,[r0,#DATA]), 0x0E and 0x14
+ * (ldr r3,[r0,#STAT]). */
 static const uint8_t peek_bin[STREAM_LEN] = {
-  0x00,0x04,0x00,0x20, 0x09,0x30,0x00,0x08, 0x06,0x48,0x07,0x49,
-  0x07,0x4c,0x0a,0x5d, 0x42,0x60,0x03,0x68, 0x5b,0x06,0xfc,0xd5,
-  0x64,0x1c,0xf8,0xd1, 0x04,0x48,0x05,0x49, 0x01,0x60,0xfe,0xe7,
-  0x00,0x44,0x00,0x40, 0x00,0x00,0x08,0x08, 0x00,0x00,0xf8,0xff,
-  0x0c,0xed,0x00,0xe0, 0x04,0x00,0xfa,0x05
+  0x00,0x04,0x00,0x20, 0x09,0x30,0x00,0x08, 0x06,0x48,0x08,0x49,
+  0x08,0x4c,0x03,0x68, 0x0a,0x5d,0x42,0x60, 0x03,0x68,0x5b,0x06,
+  0xfc,0xd5,0x64,0x1c, 0xf8,0xd1,0x05,0x48, 0x01,0x49,0x01,0x60,
+  0x00,0x44,0x00,0x40, 0x04,0x00,0xfa,0x05, 0x00,0x00,0x08,0x08,
+  0x00,0x00,0xf8,0xff, 0x0c,0xed,0x00,0xe0
 };
 
 /* ---------- what each board family has ---------- */
@@ -474,8 +475,8 @@ static uint32_t pk_usart; static int pk_e23;
 static void peek_make(uint8_t *p, uint32_t addr, uint32_t len){
   uint32_t end = addr + len, neg = 0u - len;
   memcpy(p,peek_bin,STREAM_LEN);
-  memcpy(p+0x24,&pk_usart,4); memcpy(p+0x28,&end,4); memcpy(p+0x2C,&neg,4);
-  if(pk_e23){ uint16_t st = 0x6000 | (0x28/4)<<6 | 0<<3 | 2, ld = 0x6800 | (0x1C/4)<<6 | 0<<3 | 3; memcpy(p+0x10,&st,2); memcpy(p+0x12,&ld,2); }
+  memcpy(p+0x24,&pk_usart,4); memcpy(p+0x2C,&end,4); memcpy(p+0x30,&neg,4);
+  if(pk_e23){ uint16_t st = 0x6000 | (0x28/4)<<6 | 0<<3 | 2, ld = 0x6800 | (0x1C/4)<<6 | 0<<3 | 3; memcpy(p+0x0E,&ld,2); memcpy(p+0x12,&st,2); memcpy(p+0x14,&ld,2); }
 }
 /* Start the program that is in the chip and take what it sends: len bytes, then the chip
  * restarts into its loader. Returns the bytes that came; *back = the loader answered after. */
@@ -777,6 +778,7 @@ static int do_backup(void){
   peek_make(dumper,FLASH_BASE,S);
   upload(dumper,STREAM_LEN);
   got = peek_run(img,S,1,&back); back_or_die(back);
+  if(got != S && getenv("NOCRY_MCU_PARTIAL")) save(getenv("NOCRY_MCU_PARTIAL"),img,got);    /* for finding where bytes went missing */
   if(got != S) die(4,"the reader stopped after %u of %u bytes. It is still in the chip (see `nocry-mcu repair`)%s", got, S, opt_kib ? ": is --flash-kib right?" : "");
   got = peek_run(again,S,1,&back); back_or_die(back);
   if(got != S || memcmp(img,again,S)) die(4,"two reads of the flash differ: the serial line is unreliable. The reader is still in the chip (see `nocry-mcu repair`)");
@@ -828,7 +830,7 @@ static const uint8_t *load_app(const char *file, long *alen, int *whole){
   else die(5,"%s: not a chip program (no version text like mcu0_004_000 at 0x200, or at 0x3200 of a whole-flash image)", file);
   const uint8_t *o = b + base; long n = len - base;
   if(base){ while(n > 0x400 && o[n-1] == 0xff) n--; n = (n + 2047) & ~2047L; if(n > len - base) n = len - base; }   /* erased end of a whole-flash image */
-  if(!memcmp(o+8,peek_bin+8,8)) die(5,"%s holds the 56-byte reader, not a chip's own first bytes (an -as-read image)", file);
+  if(!memcmp(o+8,peek_bin+8,6)) die(5,"%s holds the 56-byte reader, not a chip's own first bytes (an -as-read image)", file);
   uint32_t w[STREAM_LEN/4], end = APP_BASE + (uint32_t)n; memcpy(w,o,STREAM_LEN);
   if((w[0] & 3) || w[0] < 0x20000000u || w[0] > 0x20100000u) die(5,"%s: its stack pointer %08x is not a RAM address; not a program these chips could start", file, w[0]);
   if(!(w[1] & 1) || w[1] < APP_BASE || w[1] >= end) die(5,"%s: its start address %08x is not inside the program", file, w[1]);

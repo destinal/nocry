@@ -7,8 +7,12 @@ Controller chips, and the web pages). The work is done on the board by one progr
 [`nocry-mcu`](../tools/recovery-build/tools/nocry-mcu.c), which is in the recovery and the rescue
 image. It grew out of [scribbler's gd32dump](https://github.com/destinal/scribbler/blob/main/tools/gd32dump/gd32dump.c).
 
-**State: written and tested against a simulated chip only (`tools/recovery-build/tests`). Nothing
-of it has run on a printer yet.** See "Not yet checked" at the end before using it on one.
+**State: run on one real chip, the mainboard chip of a K1 Max board (`mcu0_120_G32`, 2026-12-08):
+finding it, saving it over the debug port, saving it through the loader with the 56-byte
+reader, and writing another program version and the first one back. The three images were identical, the chip was byte for byte as before afterwards, and
+its program part equals Creality's file. Everything else only against a simulated chip
+(`tools/recovery-build/tests`): the other chip types, the Nebula Pad family.**
+See "Not yet checked" at the end.
 
 | Name | Where | Serial line on a K1 board | on a Nebula Pad |
 |---|---|---|---|
@@ -62,7 +66,9 @@ The loader has no read command. Two ways:
   SWDIO PA10). The whole flash is read twice and compared. Nothing is written.
 - **Every other chip: through the loader.** A 56-byte reader is written over the start of the
   program. Started, it sends a range of memory out of the serial line and then resets the chip, so
-  the loader answers again. That is repeated for the whole flash, twice, and compared. Then the
+  the loader answers again (it reads the port's status once before the first byte: the loader
+  leaves "transmission complete" set, and without that read the second byte replaced the first
+  on a GD32F303). That is repeated for the whole flash, twice, and compared. Then the
   56 bytes it replaced are rebuilt and written back, and the program is started.
 
   Rebuilding: the 56 bytes are the first 14 entries of the program's vector table. In Creality's
@@ -106,8 +112,8 @@ nocry-mcu repair noz0 FILE          # a chip left with the reader: write FILE's 
 
 ## Not yet checked
 
-- Anything on a real chip. The reader that resets the chip afterwards is new; scribbler's
-  reader (an endless stream, ended by the reset line) was run on a K1 `mcu0` only.
+- The reader on the chips with the newer serial port registers (G21, S06): it waits for
+  "transmission complete" and counts on a write of the data register clearing that.
 - Whether the loaders of the G30, G21 and S06 chips keep the rest of a flash page when 56 bytes
   are written (the G32 loader does).
 - Whether PB28 switches the power of `noz0` and `bed0` on a K1, or only of `mcu0`.

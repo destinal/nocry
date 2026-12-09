@@ -26,11 +26,13 @@ Last updated: 2026-12-08.
 - [x] **K1-family firmware install on hardware.** 2026-12-01 on the K1 Max board: nocryboot 0.5 installed with the installer (factory loader kept), 1.3.5.22 installed into slot A with `--other-slot` and verified, slot A put on trial for 3 starts; the first start reported success (`nocryboot-confirm.log`: `try=A:left=2 -> reported success`), slot A stays active.
 - [ ] **K1: a repair-in-place install** (the window's default path) on the board, and 2.3.5.34 (the other K1 firmware line).
 
-## Controller chips (`nocry mcu`, `nocry-mcu`; written 2026-12-08, simulated chip only; `docs/mcu.md`)
+## Controller chips (`nocry mcu`, `nocry-mcu`; `docs/mcu.md`)
 
-- [ ] **First run on a K1** (recovery system over USB, board in the printer, printer on): `nocry mcu`, then `nocry mcu backup mcu0` (debug port, nothing written). Compare with scribbler's dump of the same chip.
-- [ ] **The 56-byte reader on a real chip**: `nocry mcu backup noz0` on a K1 (reset line available if it goes wrong), then bed0. Only then on a Nebula Pad printer, which has no reset line.
-- [ ] **Write on a real chip**: `nocry mcu flash mcu0 --firmware --yes` on a K1 (read back over the debug port).
+Run on a K1 Max board's mcu0 (G32) on 2026-12-08: scan, backup over the debug port, backup through the loader with the 56-byte reader (`nocry-mcu backup --method loader`); all images identical, chip unchanged afterwards; then `nocry mcu flash` of Creality's mcu0_003_000 and back to mcu0_004_000 (read back over the debug port each time, chip byte for byte as at the start). The first version of the reader lost its first byte (fixed: one status read before the first write).
+
+- [ ] **noz0 and bed0 on a K1 printer** (G30, G21: other serial port, other registers), then a Nebula Pad printer, which has no reset line.
+- [ ] **`nocry mcu backup` progress line** shows "0/0 MiB" beside the board's own "read N of 512 KiB" (bytes of a chip are far below one MiB).
+- [ ] **`--method` from the computer** (`nocry mcu backup mcu0 --method loader`): only on the board tool so far.
 - [ ] **Does PB28 switch noz0 and bed0** on a K1, or only mcu0? Decides whether the reset line helps for them.
 - [ ] **Page merge in the G30, G21, S06 loaders**: a 56-byte upload must leave the rest of the page (true of G32).
 - [ ] **Serial lines**: Ender-5 Max (unknown), noz0 on the Ender-3 V3 KE.

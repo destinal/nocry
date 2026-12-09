@@ -98,7 +98,7 @@ nocry recovery --image tools/recovery-build/out/nocry-rescue.uImage
 
 Run on a Nebula Pad: the touch interface in both layouts, Wi-Fi (join and access point), slots, install from the internet, repair, storing the copies, USB to a computer with the dual-role kernel, a flash drive mounting and a backup to it.
 
-Written and checked only in the PC simulator or against a fake board so far: restore from a flash drive, install from a file on it, format, the remote access options (nocry over the network as a switch, adb over the network, SSH), Wi-Fi off, fixed addresses, the access point's own name and password, the QR code, the controller chips (simulated chip; no printer yet).
+Written and checked only in the PC simulator or against a fake board so far: restore from a flash drive, install from a file on it, format, the remote access options (nocry over the network as a switch, adb over the network, SSH), Wi-Fi off, fixed addresses, the access point's own name and password, the QR code, the controller chips' screens and web page (the tool underneath has read a real K1 mainboard chip both ways: `docs/mcu.md`).
 
 K1 family (`nocry-rescue-k1.uImage`, its name ends in " k1"; nocry and the rescue system's own update store only the image of the board's family): device tree `nocry_k1_rescue.dts` with k1-debian's `creality_lcd` panel driver (it finds which of Creality's K1 panels is fitted), the capacitive touch chip (GT9xx or TLSC6x) read by `nocry-ui` through i2c-dev and taken in panel pixels until somebody calibrates, Wi-Fi with the K1's pins. Written from k1-debian's K1 device tree and Creality's driver scripts; not yet run on a K1. USB flash drives stay off there for now (the board stays a USB device).
 

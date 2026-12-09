@@ -167,10 +167,21 @@ def run_program():
     uc.mem_map(0xE000E000, 0x1000)
     uc.mem_map(0x20000000, 0x2000)
     out = bytearray()
-    state = {"reset": False}
+    # "armed": the status register was read since the last byte. A byte written without that
+    # leaves "transmission complete" set (as a GD32F303 does after its loader), so a program
+    # that waits for it sends the next byte at once, which takes the place of this one.
+    state = {"reset": False, "armed": False, "fragile": False}
+
+    def on_read(u, access, addr, size, value, _):
+        if addr == usart + STAT:
+            state["armed"] = True
 
     def on_write(u, access, addr, size, value, _):
         if addr == usart + DATA:
+            if state["fragile"] and out:
+                out.pop()
+            state["fragile"] = not state["armed"]
+            state["armed"] = False
             out.append(value & 0xFF)
             if len(out) >= 512:
                 send(bytes(out))
@@ -180,6 +191,7 @@ def run_program():
             u.emu_stop()
 
     uc.hook_add(UC_HOOK_MEM_WRITE, on_write)
+    uc.hook_add(UC_HOOK_MEM_READ, on_read)
     sp, pc = struct.unpack_from("<II", img, 0x3000)
     uc.reg_write(UC_ARM_REG_SP, sp + 8)  # as the real loader hands it over
     try:
