@@ -51,6 +51,7 @@ Run on a K1 Max board's mcu0 (G32) on 2026-12-08: scan, backup over the debug po
 - [ ] **Does PB28 switch noz0 and bed0** on a K1, or only mcu0? Decides whether the reset line helps for them.
 - [ ] **Page merge in the G30, G21, S06 loaders**: a 56-byte upload must leave the rest of the page (true of G32).
 - [ ] **Serial lines**: Ender-5 Max (unknown), noz0 on the Ender-3 V3 KE.
+- [ ] **Chips-only offer when the firmware is already in the slot**: installing a firmware to a slot that already holds it says "Nothing to write" with only Close, even when a chip's program differs from the firmware's (found in the emulator, 2026-12-09). Offer the chips step there.
 - [ ] **Rescue screens on a board**: Advanced > Controller chips (simulator only); the web page's Controller chips view (compiled, not run against a chip).
 
 ## Other hardware checks
@@ -106,7 +107,8 @@ Run on a K1 Max board's mcu0 (G32) on 2026-12-08: scan, backup over the debug po
 
 ## Done recently
 
-- [x] **Released v0.2.0-beta.4** (2026-12-08): controller chips (back up and restore from window, CLI, rescue screen and web; from backups, slots, Creality firmware files and the internet), nocryboot 0.7 (one tap on the K1), K1 rescue without calibration, K1 Max Ethernet. Released on the owner's word before the emulator run was complete. The emulator's internet test found that nocry-rescue listed no firmware from the internet for the K1 family (its catalog id is CR4CU220812S11, not the model name; since beta.3): fixed before the tag was moved; the rerun of that test and the 0.7 tap are still to run there.
+- [x] **Released v0.2.0-beta.5** (2026-12-09): the rescue system's own boot loader update works (since beta.2 the downloaded loader was never taken: the images folder needed spl-x2000e). Found by the emulator's Updates run of beta.4. Still to run there: beta.4 -> beta.5 rescue update, restart, loader 0.6 -> 0.7 from GitHub.
+- [x] **Released v0.2.0-beta.4** (2026-12-08): controller chips (back up and restore from window, CLI, rescue screen and web; from backups, slots, Creality firmware files and the internet), nocryboot 0.7 (one tap on the K1), K1 rescue without calibration, K1 Max Ethernet. Released on the owner's word before the emulator run was complete. The emulator's internet test found that nocry-rescue listed no firmware from the internet for the K1 family (its catalog id is CR4CU220812S11, not the model name; since beta.3): fixed before the tag was moved; both passed there afterwards (internet list and download, chips from it; 0.7 tap early, late, held, none).
 - [x] **Released v0.2.0-beta.2** (2026-11-27): rescue in the last 50 MiB of both slots (nocryboot 0.4), flash drives, web application, remote access, WPS, self-update, `install.sh`. beta.1 (rescue as a file on the data partition, nocryboot 0.2) was removed from GitHub so the two schemes are not mixed.
 - [x] **Released v0.2.0-beta.1** (2026-11-27): nocry-rescue on the board with touch interface and web pages, nocryboot 0.2 (hold the screen), NebulaOS catalog, boards over Wi-Fi, wording pass. Earlier pre-releases removed on the owner's request.
 - [x] **Released v0.1.0-alpha.4** (2026-11-27): nocryboot, loader installer, firmware on trial, nocry boot logo, K1 family. The packages themselves have not been run on a board.

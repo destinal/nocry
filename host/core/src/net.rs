@@ -192,7 +192,7 @@ impl Link {
     pub fn connect(addr: &str, code: &str) -> Result<Link> {
         let target = if addr.contains(':') && !addr.starts_with('[') || addr.contains("]:") { addr.to_string() } else { format!("{addr}:{PORT}") };
         let sa = target.to_socket_addrs().with_context(|| format!("looking up {target}"))?.next().ok_or_else(|| anyhow!("{target}: no address"))?;
-        let mut s = TcpStream::connect_timeout(&sa, Duration::from_secs(8)).with_context(|| format!("connecting to {target}"))?;
+        let mut s = TcpStream::connect_timeout(&sa, Duration::from_secs(8)).with_context(|| format!("connecting to {target} (is 'nocry over the network' on, under Advanced > Remote access?)"))?;
         s.set_nodelay(true).ok();
         s.set_read_timeout(Some(Duration::from_secs(20)))?;
         s.set_write_timeout(Some(Duration::from_secs(20)))?;
@@ -201,7 +201,7 @@ impl Link {
         s.write_all(&a.pa)?;
         let mut pb = [0u8; 65];
         let mut cb = [0u8; 32];
-        s.read_exact(&mut pb).context("the board closed the connection during pairing (another computer connected, or too many wrong codes?)")?;
+        s.read_exact(&mut pb).context("the board closed the connection during pairing (is 'nocry over the network' on, under Advanced > Remote access? another computer connected, or too many wrong codes?)")?;
         s.read_exact(&mut cb).context("the board closed the connection during pairing")?;
         let k = a.finish(ID_CLIENT, ID_BOARD, &pb)?;
         // constant-time enough for a one-shot check: compare MACs of the two values

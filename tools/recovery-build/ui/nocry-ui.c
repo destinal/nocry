@@ -2060,7 +2060,7 @@ static void update_quiet(int rc, char *out)
 	snprintf(upd, sizeof upd, "%s", out);
 	r = !strcmp(kv(upd, "rescue_update"), "yes"); l = !strcmp(kv(upd, "loader_update"), "yes");
 	if (!r && !l) return;
-	snprintf(b, sizeof b, "%s%s%s%s%s is available from the nocry project on GitHub.", r ? "Rescue " : "", r ? kv(upd, "rescue_latest") : "", r && l ? " and " : "", l ? "boot loader " : "", l ? kv(upd, "loader_latest") : "");
+	snprintf(b, sizeof b, "%s%s%s%s%s %s available from the nocry project on GitHub.", r ? "Rescue " : "", r ? kv(upd, "rescue_latest") : "", r && l ? " and " : "", l ? "boot loader " : "", l ? kv(upd, "loader_latest") : "", r && l ? "are" : "is");
 	ask2("Update available", b, "Later", "Show", 0, update_show);
 }
 void calibrate_screen(void);

@@ -1910,11 +1910,15 @@ pub fn nocryboot_image(images: Option<&PathBuf>, family: crate::boards::FamilyId
         crate::boards::FamilyId::Nebula => "nocryboot-nebula.bin",
         crate::boards::FamilyId::K1 => "nocryboot-k1.bin",
     };
-    let dir = images_dir(images).ok()?;
-    [dir.join("nocryboot").join(name), dir.join("../../nocryboot-build/out").join(name)]
-        .iter()
-        .find_map(|p| std::fs::read(p).ok())
-        .filter(|b| b.len() == crate::loader::SPL_SIZE)
+    // a folder named outright (--images, $NOCRY_IMAGES) may hold only the loader: the rescue
+    // system's loader update downloads just nocryboot/nocryboot-<family>.bin, no other images
+    let named: Vec<PathBuf> = images.cloned().into_iter().chain(std::env::var_os("NOCRY_IMAGES").map(PathBuf::from)).collect();
+    let mut files: Vec<PathBuf> = named.iter().map(|d| d.join("nocryboot").join(name)).collect();
+    if let Ok(dir) = images_dir(images) {
+        files.push(dir.join("nocryboot").join(name));
+        files.push(dir.join("../../nocryboot-build/out").join(name));
+    }
+    files.iter().find_map(|p| std::fs::read(p).ok().filter(|b| b.len() == crate::loader::SPL_SIZE))
 }
 
 fn loader_state(t: &restore::Target, images: Option<&PathBuf>) -> Result<(crate::gpt::Gpt, LoaderStatus, Option<Vec<u8>>, Option<Vec<u8>>)> {
