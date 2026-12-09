@@ -592,10 +592,10 @@ index 000000000..32c5ec572
 +/* USB stays as in the recovery: the board is a device on the Micro-USB socket (adb, nocry) */
 diff --git a/module_drivers/dts/x2000/nocry_nebula.dts b/module_drivers/dts/x2000/nocry_nebula.dts
 new file mode 100644
-index 000000000..e91163503
+index 000000000..375961a53
 --- /dev/null
 +++ b/module_drivers/dts/x2000/nocry_nebula.dts
-@@ -0,0 +1,129 @@
+@@ -0,0 +1,140 @@
 +/dts-v1/;
 +/*
 + * nocry recovery: minimal device tree for Creality "Nebula" X2000E boards
@@ -616,6 +616,7 @@ index 000000000..e91163503
 +	aliases {
 +		serial1 = &uart1;
 +		serial2 = &uart2;
++		serial6 = &uart6;
 +		serial7 = &uart7;
 +		serial9 = &uart9;
 +	};
@@ -655,6 +656,10 @@ index 000000000..e91163503
 + *                                printer's mainboard chip, through the pad's ribbon
 + *   ttyS7 = UART7 on PA08/PA09   K1 family: the mainboard's chip; Nebula Pad family: the
 + *                                tool head's chip (CR-10 SE)
++ *   ttyS6 = UART6 on PA06/PA07   Nebula Pad family only: the bed's chip (Ender-5 Max,
++ *                                leveling_mcu). The port is on, its pins are left alone
++ *                                here: on a K1 board PA06/PA07 are the mainboard chip's
++ *                                SWCLK and reset. nocry-mcu sets them on a Nebula board.
 + *   ttyS9 = UART9 on PB30/PB31   K1 family only: the bed's chip. The port is on, but its
 + *                                pins are left alone here: this device tree is also the
 + *                                recovery system's for Nebula boards, which have other
@@ -680,6 +685,12 @@ index 000000000..e91163503
 +	pinctrl-names = "default";
 +	pinctrl-0 = <&uart7_pa>;
 +	clocks = <&refclk>, <&clock CLK_GATE_UART7>;
++	clock-names = "baud", "module";
++};
++&uart6 {
++	compatible = "ingenic,x1000-uart";
++	status = "okay";
++	clocks = <&refclk>, <&clock CLK_GATE_UART6>;
 +	clock-names = "baud", "module";
 +};
 +&uart9 {

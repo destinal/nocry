@@ -869,17 +869,17 @@ usb_keep() {
 }
 # mcu_usb_copy NAME: both files of a saved chip onto the flash drive, named as Creality names its
 # chip programs: <loader ID>-<version>.bin (the program) and <loader ID>-<version>-full.bin (the
-# whole flash). Says the whole image's name in USBNAME
+# whole flash). Says the whole image's name in USBNAME, the program's in USBAPP (empty: none)
 mcu_usb_copy() {
     # what a write saved first goes into a folder of its own: "chips" holds the backups somebody asked for, and
     # only those are taken when all chips are restored from the drive
     KEEPDIR=chips; case "$1" in *-before) KEEPDIR=chips-before ;; esac
     n="$(sed -n 's/^loader=//p' $MCUDIR/$1.info)-$(sed -n 's/^app=//p' $MCUDIR/$1.info)"
     case "$n" in *-) n="${n}noapp" ;; esac
-    usb_keep $MCUDIR/$1.bin "$n-full" || return 1; USBNAME=$KEEPDIR/$KEPT
+    USBAPP=; usb_keep $MCUDIR/$1.bin "$n-full" || return 1; USBNAME=$KEEPDIR/$KEPT
     mcu_unsaved - "$1"
     [ -s $MCUDIR/$1.app ] || return 0
-    usb_keep $MCUDIR/$1.app "$n"
+    usb_keep $MCUDIR/$1.app "$n" || return 1; USBAPP=$KEEPDIR/$KEPT
 }
 do_mcu_backup() {   # do_mcu_backup CHIP|all [usb]
     DONE=0; TOTAL=1; mkdir -p $MCUDIR; said=; n=0; failed=
@@ -892,7 +892,7 @@ do_mcu_backup() {   # do_mcu_backup CHIP|all [usb]
         if do_mcu_save "$c" "$c"; then
             kib=$(( $(sed -n 's/^bytes=//p' $MCUDIR/$c.info) >> 10 ))
             one="$c: $(sed -n 's/^loader=//p' $MCUDIR/$c.info), program $(sed -n 's/^app=//p' $MCUDIR/$c.info) ($kib KiB)"
-            if [ "$2" = usb ]; then mcu_usb_copy "$c" && one="$one as $USBNAME" || { MSG="$c was read, but could not be written to the drive"; return 1; }; fi
+            if [ "$2" = usb ]; then mcu_usb_copy "$c" && one="$one as $USBNAME${USBAPP:+ and $USBAPP}" || { MSG="$c was read, but could not be written to the drive"; return 1; }; fi
             n=$((n + 1)); said="${said:+$said; }$one"
         else
             [ "$1" = all ] || return 1

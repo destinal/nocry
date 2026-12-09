@@ -16,9 +16,20 @@ See "Not yet checked" at the end.
 
 | Name | Where | Serial line on a K1 board | on a Nebula Pad |
 |---|---|---|---|
-| `mcu0` | mainboard | ttyS7 (PA08/PA09) | ttyS1 (PC23/PC24): Ender-3 V3 KE, CR-10 SE |
-| `noz0` | tool head | ttyS1 (PC23/PC24) | ttyS7: CR-10 SE |
-| `bed0` | under the bed | ttyS9 (PB30/PB31) | none |
+| `mcu0` | mainboard | ttyS7 (PA08/PA09) | ttyS1 (PC23/PC24): Ender-3 V3 KE, CR-10 SE, Ender-5 Max |
+| `noz0` | tool head | ttyS1 (PC23/PC24) | ttyS7 (PA08/PA09): CR-10 SE, Ender-5 Max |
+| `bed0` | under the bed | ttyS9 (PB30/PB31) | ttyS6 (PA06/PA07): Ender-5 Max |
+
+The Nebula Pad lines are those of each printer's own printer.cfg and of the stock kernel's device
+tree (the same in the retail Pad's, the KE's, the CR-10 SE's and the Ender-5 Max's firmware). The
+CR-10 SE has no bed chip (its pressure sensor is on the tool head); the printers the retail Pad is
+sold for (Ender-3 V3 SE, the Ender-3 series) and the Ender-3 V3 KE have only the mainboard chip.
+The stock kernel's other serial ports: ttyS3 (PD00-PD03, with RTS/CTS) the Bluetooth chip, ttyS4
+(PA02/PA03) the console (the KE's loader passes console=ttyS4), ttyS5 (PC05/PC06, function 3) on
+but unused by any of Creality's configurations; ttyS8 and ttyS9 off.
+nocry's kernel switches on ttyS6 and
+ttyS9 without touching their pins, since the two families use them for different things;
+`nocry-mcu` gives the pins to the serial port for its own family only.
 
 The board must be in the printer and the printer switched on: a Nebula Pad on a USB cable alone
 has no chip to talk to.

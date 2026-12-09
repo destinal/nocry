@@ -76,8 +76,9 @@ static const struct port ports[] = {
   { "k1",     "noz0", "/dev/ttyS1", 0 },    /* UART1: PC23/PC24 */
   { "k1",     "bed0", "/dev/ttyS9", 0 },    /* UART9: PB30/PB31 */
   /* Nebula Pad family: the printer's own boards, reached through the pad's ribbon */
-  { "nebula", "mcu0", "/dev/ttyS1", 0 },    /* Ender-3 V3 KE, CR-10 SE */
-  { "nebula", "noz0", "/dev/ttyS7", 0 },    /* CR-10 SE */
+  { "nebula", "mcu0", "/dev/ttyS1", 0 },    /* every printer: KE, CR-10 SE, Ender-5 Max, the retail Pad's */
+  { "nebula", "noz0", "/dev/ttyS7", 0 },    /* CR-10 SE, Ender-5 Max */
+  { "nebula", "bed0", "/dev/ttyS6", 0 },    /* UART6: PA06/PA07; Ender-5 Max (leveling_mcu) */
 };
 #define MAXPORTS 8
 static struct port tab[MAXPORTS]; static int ntab;      /* this board's: from the table, or --port */
@@ -132,11 +133,14 @@ static void pin_function(int port, uint32_t mask, int func){
   r[(func & 2 ? 0x34 : 0x38)/4] = mask;       /* PAT1 */
   r[(func & 1 ? 0x44 : 0x48)/4] = mask;       /* PAT0 */
 }
-/* The K1 family's bed line is UART9 on PB30/PB31 (function 3). The recovery system's one
- * kernel serves both families and leaves those pins alone, a Nebula board having other
- * things there; so they are set here, on a K1 only. */
+/* The bed lines: on a K1 UART9 on PB30/PB31 (function 3), on a Nebula Pad board (Ender-5 Max)
+ * UART6 on PA06/PA07 (function 1). The recovery system's one kernel serves both families and
+ * leaves those pins alone, each family having other things there (on a K1 PA06/PA07 are the
+ * mainboard chip's SWCLK and reset); so they are set here, for their own family only. */
 static void tty_pins(void){
-  if(family && !strcmp(family,"k1") && tty && !strcmp(tty,"/dev/ttyS9")) pin_function(1, 3u<<30, 3);
+  if(!family || !tty) return;
+  if(!strcmp(family,"k1") && !strcmp(tty,"/dev/ttyS9")) pin_function(1, 3u<<30, 3);
+  if(!strcmp(family,"nebula") && !strcmp(tty,"/dev/ttyS6")) pin_function(0, 3u<<6, 1);
 }
 
 /* ---------- serial ---------- */
@@ -249,7 +253,9 @@ static void keep_lines_held(void){
   gpio_mode = 0;
   pid_t p = fork();
   if(p == 0){
-    setsid(); if(fd >= 0) close(fd); close(0); close(1); close(2);
+    setsid();
+    /* keep only the two line handles: no inherited file (a caller's output, the serial line) stays open */
+    for(int i = 0; i < 1024; i++) if(i != pwr_fd && i != rst_fd) close(i);
     FILE *f = fopen(HOLD_PIDFILE,"w"); if(f){ fprintf(f,"%d\n",getpid()); fclose(f); }
     for(;;) pause();
   }

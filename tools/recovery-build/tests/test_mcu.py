@@ -102,6 +102,12 @@ class McuTest(unittest.TestCase):
         self.assertEqual(r.kv["read"], "loader")
         self.assertEqual(c.now(), make_flash())          # started again, untouched
 
+    def test_ports_of_each_family(self):
+        ports = lambda fam: subprocess.run([TOOL, "--family", fam, "ports"], capture_output=True, text=True, check=True).stdout.split()
+        self.assertEqual(ports("k1"), ["mcu0", "/dev/ttyS7", "swd", "noz0", "/dev/ttyS1", "loader", "bed0", "/dev/ttyS9", "loader"])
+        # the Ender-5 Max's bed chip (leveling_mcu) is on ttyS6, as in Creality's printer.cfg
+        self.assertEqual(ports("nebula"), ["mcu0", "/dev/ttyS1", "loader", "noz0", "/dev/ttyS7", "loader", "bed0", "/dev/ttyS6", "loader"])
+
     def test_backup_f1(self):
         flash = make_flash()
         c = self.chip(flash)
