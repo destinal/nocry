@@ -823,9 +823,19 @@ static int loader_in(const uint8_t *b, long n, char id[13]){
   if((w[0] & 3) || w[0] < 0x20000000u || w[0] > 0x20100000u || !(w[1] & 1) || w[1] < FLASH_BASE || w[1] >= APP_BASE) return 0;
   return find_id(b,APP_OFF,id);
 }
-/* the program inside a whole image, as Creality's files hold it: from 0x3000 to its last byte */
+/* a program's own length: the upper half of the word after its version text (Creality's programs
+   all carry it; the lower half is a checksum), or 0 when that is not a plausible length within MAX */
+static uint32_t header_len(const uint8_t *prog, uint32_t max){
+  uint32_t w = prog[0x20C] | prog[0x20D] << 8 | (uint32_t)prog[0x20E] << 16 | (uint32_t)prog[0x20F] << 24, h = w >> 16;
+  return h >= 0x210 && !(h & 3) && h <= max ? h : 0;
+}
+/* the program inside a whole image, as Creality's files hold it: its own length from its header;
+   without one, from 0x3000 to its last byte. What follows a program in the flash can be the rest
+   of an earlier, longer one and is not part of it */
 static uint32_t program_len(const uint8_t *img, uint32_t S){
   uint32_t n = S;
+  if(S > APP_OFF + 0x210 && (n = header_len(img + APP_OFF, S - APP_OFF))) return n;
+  n = S;
   while(n > APP_OFF && img[n-1] == 0xff) n--;
   n = (n + 3) & ~3u; if(n > S) n = S;
   return n > APP_OFF ? n - APP_OFF : 0;
@@ -1071,7 +1081,10 @@ static const uint8_t *load_app(const char *file, long *alen, int *whole){
   else if(len >= 0x20C && app_version_at(b+0x200)) base = 0;
   else die(5,"%s: not a chip program (no version text like mcu0_004_000 at 0x200, or at 0x3200 of a whole-flash image)", file);
   const uint8_t *o = b + base; long n = len - base;
-  if(base){ while(n > 0x400 && o[n-1] == 0xff) n--; n = (n + 2047) & ~2047L; if(n > len - base) n = len - base; }   /* erased end of a whole-flash image */
+  if(base){   /* a whole-flash image: the program's own length, else up to its erased end */
+    uint32_t h = header_len(o, (uint32_t)n);
+    if(h) n = h; else { while(n > 0x400 && o[n-1] == 0xff) n--; n = (n + 2047) & ~2047L; if(n > len - base) n = len - base; }
+  }
   if(!memcmp(o+8,peek_bin+8,6)) die(5,"%s holds the 56-byte reader, not a chip's own first bytes (an -as-read image)", file);
   uint32_t w[STREAM_LEN/4], end = APP_BASE + (uint32_t)n; memcpy(w,o,STREAM_LEN);
   if((w[0] & 3) || w[0] < 0x20000000u || w[0] > 0x20100000u) die(5,"%s: its stack pointer %08x is not a RAM address; not a program these chips could start", file, w[0]);

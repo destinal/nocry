@@ -100,12 +100,25 @@ pub fn describe(origin: &str, name: &str, data: Vec<u8>) -> Option<ChipFile> {
 /// The program inside a whole image, as Creality's files hold it: from 0x3000 to its last byte.
 pub fn program_of(full: &[u8]) -> Option<&[u8]> {
     version_at(full, APP_OFF + 0x200)?;
+    // its own length, from its header: what follows a program in the flash can be the rest of an
+    // earlier, longer one
+    if let Some(h) = header_len(&full[APP_OFF..]) {
+        return Some(&full[APP_OFF..APP_OFF + h]);
+    }
     let mut n = full.len();
     while n > APP_OFF && full[n - 1] == 0xff {
         n -= 1;
     }
     n = ((n + 3) & !3).min(full.len());
     (n > APP_OFF).then(|| &full[APP_OFF..n])
+}
+
+/// A program's own length: the upper half of the word after its version text (Creality's programs
+/// all carry it; the lower half is a checksum), when it is a plausible length within `prog`.
+pub fn header_len(prog: &[u8]) -> Option<usize> {
+    let w = u32::from_le_bytes(prog.get(0x20c..0x210)?.try_into().ok()?);
+    let h = (w >> 16) as usize;
+    (h >= 0x210 && h % 4 == 0 && h <= prog.len()).then_some(h)
 }
 
 /// A whole image from a loader (the first 12 KiB of `loader_from`, a whole image) and a program.
@@ -362,6 +375,18 @@ mod tests {
     }
     fn file(name: &str, data: Vec<u8>) -> ChipFile {
         describe(name, name, data).unwrap()
+    }
+
+    #[test]
+    fn program_ends_where_its_header_says() {
+        // the rest of an earlier, longer program after it in the flash is not part of it
+        let mut f = full("mcu0_120_G32", "mcu0_005_000", 64);
+        f[APP_OFF + 0x20c..APP_OFF + 0x210].copy_from_slice(&((20000u32 << 16) | 0x73ff).to_le_bytes());
+        f[APP_OFF + 20000..APP_OFF + 24000].fill(0x5a);
+        assert_eq!(program_of(&f).unwrap().len(), 20000);
+        // without a plausible length there, up to the erased end
+        f[APP_OFF + 0x20c..APP_OFF + 0x210].copy_from_slice(&0x2222_2222u32.to_le_bytes());
+        assert_eq!(program_of(&f).unwrap().len(), 24000);
     }
 
     #[test]

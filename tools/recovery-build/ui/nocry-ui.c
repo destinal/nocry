@@ -1645,13 +1645,13 @@ static void repair_screen(void)
 /* ---- the printer's controller chips (nocry-mcu, docs/mcu.md) ------------------------------ */
 static struct mchip { char chip[8], loader[16], app[16], kind[40], read[12], write[12], fw_a[16], fw_b[16], fw_net[16], state[80]; } mchips[6];
 static char mcu_net[100];	/* the firmware whose chip programs were downloaded: "name version", or nothing */
-static int mchip_count, mchip_pick; static char mcu_active;
+static int mchip_count, mchip_pick, mcu_stale; static char mcu_active;	/* stale: a job ran since the chips were asked */
 static char mfiles[40][220]; static int mfile_count, mfile_pick;
 static void mcu_job(const char *verb, const char *arg)
 {
 	static char a[280];
 	snprintf(a, sizeof a, "%s", arg);
-	job_next = NULL; job_home = 0; job_undo = NULL; job_pop = 0;
+	job_next = NULL; job_home = 0; job_undo = NULL; job_pop = 0; mcu_stale |= strcmp(verb, "mcu-backup") != 0;
 	busy("Starting..."); start(job_started, NULL, "nocry-rescue-do", verb, a, NULL);
 }
 static int usb_mounted(void);
@@ -1770,7 +1770,7 @@ static void mcu_undo_cb(lv_event_t *e)
 	(void)e;
 	ask("Undo the last write?", "Writes back what was saved before this chip was last written (kept until the restart). Do not switch off meanwhile.", "Write", 1, mcu_undo_yes);
 }
-static void mcu_file_yes(void) { char a[260]; snprintf(a, sizeof a, "%s:usb:%s", mchips[mchip_pick].chip, mfiles[mfile_pick]); mcu_job("mcu-restore", a); }
+static void mcu_file_yes(void) { char a[260]; snprintf(a, sizeof a, "%s:usb:%s", mchips[mchip_pick].chip, mfiles[mfile_pick]); mcu_job("mcu-restore", a); job_pop = 1; }
 static void mcu_file_cb(lv_event_t *e)
 {
 	struct mchip *c = &mchips[mchip_pick]; char head[60], body[560]; const char *b;
@@ -1794,8 +1794,10 @@ static void mcu_files_done(int rc, char *out)
 		if (*c->loader && *f[4] ? strcmp(f[4], c->loader) : strncmp(*f[4] ? f[4] : f[0], c->chip, 4)) continue;	/* another chip's, or another board revision's */
 		if (!list) list = scroll_list();
 		snprintf(mfiles[mfile_count], sizeof mfiles[0], "%s", f[2]);
-		b = strrchr(f[2], '/'); b = b ? b + 1 : f[2];
-		snprintf(l2, sizeof l2, "%s   %s   %s", *f[0] ? f[0] : "no program", !strcmp(f[3], "full") ? "whole flash" : "program", amount(atoll(f[1])));
+		/* the folder too: chips/ and chips-before/ hold files of the same name */
+		for (b = f[2] + strlen(f[2]); b > f[2] && b[-1] != '/'; b--) ;
+		if (b > f[2] + 1) for (b -= 2; b > f[2] && b[-1] != '/'; b--) ;
+		snprintf(l2, sizeof l2, "%s   %s   %s", *f[0] ? f[0] : "no program", !strcmp(f[3], "full") ? "whole flash" : !strcmp(f[3], "image") ? "flash image, its program" : "program", amount(atoll(f[1])));
 		entry(list, b, l2, mcu_file_cb, (void *)(intptr_t)mfile_count);
 		mfile_count++;
 	}
@@ -1807,10 +1809,23 @@ static void mcu_files_screen(void)
 	snprintf(t, sizeof t, "File for %s", mchips[mchip_pick].chip); set_title(t);
 	busy("Searching the drive..."); start(mcu_files_done, NULL, "nocry-rescue-do", "usb-list", "chips", NULL);
 }
+static void mcu_chip_screen(void);
+static void mcu_parse(char *out);
+static void mcu_rescan_done(int rc, char *out)
+{
+	char was[8];
+	snprintf(was, sizeof was, "%s", mchips[mchip_pick].chip);
+	modal_close();
+	if (!rc) mcu_parse(out);
+	mcu_stale = 0;		/* shown as it is now, or as it was when the chips no longer answer */
+	if (rc || strcmp(mchips[mchip_pick].chip, was)) { text(content, *out ? out : "No chip answered."); return; }
+	lv_obj_clean(content); mcu_chip_screen();
+}
 static void mcu_chip_screen(void)
 {
 	struct mchip *c = &mchips[mchip_pick]; char s[420], l[60];
 	set_title(c->chip);
+	if (mcu_stale) { busy("Asking the chips..."); start(mcu_rescan_done, NULL, "nocry-rescue-do", "mcu-scan", NULL); return; }
 	snprintf(s, sizeof s, "Boot loader: %s\nProgram: %s\nType: %s\nSlot A firmware has: %s\nSlot B firmware has: %s%s%s", *c->loader ? c->loader : "does not answer", *c->app ? c->app : "none", *c->kind ? c->kind : "-",
 		 *c->fw_a ? c->fw_a : "-", *c->fw_b ? c->fw_b : "-", *c->state ? "\n" : "", c->state);
 	text(content, s);
@@ -1824,22 +1839,35 @@ static void mcu_chip_screen(void)
 							: "Written through its own boot loader, which stays as it is."));
 }
 static void mcu_chip_cb(lv_event_t *e) { mchip_pick = (int)(intptr_t)lv_event_get_user_data(e); go(mcu_chip_screen); }
-static void mcu_done(int rc, char *out)
+/* what mcu-scan says, into mchips[]; the chip that was picked stays picked */
+static void mcu_parse(char *out)
 {
-	char *b, *next, l1[60], l2[120]; lv_obj_t *list; int any_a = 0, any_b = 0;
-	modal_close(); mchip_count = 0;
-	if (rc) { text(content, *out ? out : "No chip answered."); dim(text(content, "The board must be in the printer and the printer switched on. A chip whose program does not run answers only in the first seconds after power-on.")); return; }
+	char *b, *next, was[8];
+	snprintf(was, sizeof was, "%s", mchip_count ? mchips[mchip_pick].chip : "");
+	mchip_count = 0; mcu_stale = 0;
 	mcu_active = *kv(out, "active") == 'b' ? 'b' : 'a';
 	snprintf(mcu_net, sizeof mcu_net, "%s", kv(out, "net"));
-	list = scroll_list();
 	for (b = out; b && *b && mchip_count < 6; b = next) {
-		struct mchip *c = &mchips[mchip_count]; const char *fw;
+		struct mchip *c = &mchips[mchip_count];
 		next = strstr(b, "\n\n"); if (next) { *next = 0; next += 2; }
 		if (!*kv(b, "chip") || strncmp(b, "chip=", 5)) continue;
 		memset(c, 0, sizeof *c);
 #define F(n) snprintf(c->n, sizeof c->n, "%s", kv(b, #n))
 		F(chip); F(loader); F(app); F(kind); F(read); F(write); F(fw_a); F(fw_b); F(fw_net); F(state);
 #undef F
+		if (!strcmp(c->chip, was)) mchip_pick = mchip_count;
+		mchip_count++;
+	}
+}
+static void mcu_done(int rc, char *out)
+{
+	char l1[60], l2[120]; lv_obj_t *list; int any_a = 0, any_b = 0, i;
+	modal_close(); mchip_count = 0;
+	if (rc) { text(content, *out ? out : "No chip answered."); dim(text(content, "The board must be in the printer and the printer switched on. A chip whose program does not run answers only in the first seconds after power-on.")); return; }
+	mcu_parse(out);
+	list = scroll_list();
+	for (i = 0; i < mchip_count; i++) {
+		struct mchip *c = &mchips[i]; const char *fw;
 		any_a |= *c->fw_a != 0; any_b |= *c->fw_b != 0;
 		fw = mcu_active == 'b' ? c->fw_b : c->fw_a;
 		snprintf(l1, sizeof l1, "%s   %s", c->chip, !strcmp(c->chip, "mcu0") ? "mainboard" : !strcmp(c->chip, "bed0") ? "bed" : "tool head");
@@ -1847,8 +1875,7 @@ static void mcu_done(int rc, char *out)
 		else if (!*c->app) snprintf(l2, sizeof l2, "no program   loader %s", c->loader);
 		else if (*fw && strcmp(fw, c->app)) snprintf(l2, sizeof l2, "%s   active slot has %s", c->app, fw);
 		else snprintf(l2, sizeof l2, "%s   loader %s", c->app, c->loader);
-		entry(list, l1, l2, mcu_chip_cb, (void *)(intptr_t)mchip_count);
-		mchip_count++;
+		entry(list, l1, l2, mcu_chip_cb, (void *)(intptr_t)i);
 	}
 	entry(list, LV_SYMBOL_SAVE "  Back up all chips", usb_mounted() ? "program and whole flash of each, to the flash drive" : "no flash drive in: kept until the restart only", mcu_all_cb, NULL);
 	if (any_a) entry(list, "Write all from slot A", "the programs slot A's firmware carries", mcu_allfw_cb, (void *)(intptr_t)'a');
@@ -2060,7 +2087,7 @@ static void update_quiet(int rc, char *out)
 	snprintf(upd, sizeof upd, "%s", out);
 	r = !strcmp(kv(upd, "rescue_update"), "yes"); l = !strcmp(kv(upd, "loader_update"), "yes");
 	if (!r && !l) return;
-	snprintf(b, sizeof b, "%s%s%s%s%s %s available from the nocry project on GitHub.", r ? "Rescue " : "", r ? kv(upd, "rescue_latest") : "", r && l ? " and " : "", l ? "boot loader " : "", l ? kv(upd, "loader_latest") : "", r && l ? "are" : "is");
+	snprintf(b, sizeof b, "%s%s%s%s%s %s available from the nocry project on GitHub.", r ? "Rescue " : "", r ? kv(upd, "rescue_latest") : "", r && l ? " and " : "", l ? (r ? "boot loader " : "Boot loader ") : "", l ? kv(upd, "loader_latest") : "", r && l ? "are" : "is");
 	ask2("Update available", b, "Later", "Show", 0, update_show);
 }
 void calibrate_screen(void);

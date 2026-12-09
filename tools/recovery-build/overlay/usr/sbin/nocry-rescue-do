@@ -135,7 +135,7 @@ status() {
 }
 
 job_state() {   # job_state STATE WHAT DONE TOTAL MESSAGE
-    printf 'state=%s\nwhat=%s\ndone=%s\ntotal=%s\nmessage=%s\nrisk=%s\n' "$1" "$2" "$3" "$4" "$5" "$RISK" > $JOB.new && { [ -z "$NOSTOP" ] || echo "stoppable=no" >> $JOB.new; mv $JOB.new $JOB; }
+    printf 'state=%s\nwhat=%s\ndone=%s\ntotal=%s\nmessage=%s\nrisk=%s\n' "$1" "$2" "$3" "$4" "$5" "$([ "$1" = done ] || echo "$RISK")" > $JOB.new && { [ -z "$NOSTOP" ] || echo "stoppable=no" >> $JOB.new; mv $JOB.new $JOB; }
 }
 
 # run_job NAME FUNCTION ARGS...: takes the lock, runs in the background on its own
@@ -536,10 +536,10 @@ usb_list() {
             # Creality's update files are 7z archives, .ingenic packages are zip archives
             case "$(dd if="$f" bs=1 count=2 2>/dev/null)" in 7z|PK) printf '%s\t%s\n' "$(ls -l "$f" | awk '{print $5}')" "${f#$USB/}" ;; esac
         done ;;
-      chips)      # programs for the controller chips and images of them: version, bytes, path, kind (full|program), loader ID
+      chips)      # programs for the controller chips and images of them: version, bytes, path, kind (full|program|image: a flash image whose boot loader is not recognised), loader ID
         find $USB -maxdepth 3 -type f -iname '*.bin' -size +7k -size -4200k 2>/dev/null | sort | head -80 | while IFS= read -r f; do
             d=$(${NOCRY_MCU:-/usr/sbin/nocry-mcu} --family k1 describe "$f" 2>/dev/null) || continue
-            k=$(echo "$d" | sed -n 's/^kind=//p'); case "$k" in full) ;; *) k=program ;; esac
+            k=$(echo "$d" | sed -n 's/^kind=//p'); case "$k" in full) ;; program-of-image) k=image ;; *) k=program ;; esac
             printf '%s\t%s\t%s\t%s\t%s\n' "$(echo "$d" | sed -n 's/^app=//p')" "$(echo "$d" | sed -n 's/^bytes=//p')" "${f#$USB/}" "$k" "$(echo "$d" | sed -n 's/^loader=//p')"
         done ;;
       *) echo "usage: nocry-rescue-do usb-list backups|fw|chips" >&2; return 2 ;;

@@ -52,6 +52,8 @@ Run on a K1 Max board's mcu0 (G32) on 2026-12-08: scan, backup over the debug po
 - [ ] **Page merge in the G30, G21, S06 loaders**: a 56-byte upload must leave the rest of the page (true of G32).
 - [ ] **Serial lines**: Ender-5 Max (unknown), noz0 on the Ender-3 V3 KE.
 - [ ] **Chips-only offer when the firmware is already in the slot**: installing a firmware to a slot that already holds it says "Nothing to write" with only Close, even when a chip's program differs from the firmware's (found in the emulator, 2026-12-09). Offer the chips step there.
+- [x] **A program's length from its header** (fixed 2026-12-09, not released yet): a program file cut from a chip's flash ran to the last non-erased byte, so it carried the rest of an earlier, longer program behind it (found in real Ender-5 Max backups). Now cut at the length in the word after the version text (true of all 25 of Creality's programs checked), else at the erased end as before.
+- [x] **Chip screens, small points from the emulator run (2026-12-09)**: fixed (not released yet) and run on the emulator: after a write or undo, the chip's screen asks the chips again and shows the new program; a file write goes back to the chip's screen; a finished job no longer carries its `risk=` line; the drive's file list shows the folder (chips/, chips-before/); a flash image whose boot loader is not recognised is listed as "flash image, its program" (so are the emulator's whole-flash backups; whether a real chip's are recognised is still to check).
 - [ ] **Rescue screens on a board**: Advanced > Controller chips (simulator only); the web page's Controller chips view (compiled, not run against a chip).
 
 ## Other hardware checks
@@ -104,10 +106,11 @@ Run on a K1 Max board's mcu0 (G32) on 2026-12-08: scan, backup over the debug po
 
 - [ ] Code signing for the Windows and macOS packages (unsigned today).
 - [ ] Real USB IDs in place of the test ones.
+- [ ] The K3's motor board (H-bridges, a 600 MHz chip): what to do with it (our own board, our own firmware, or its chip in nocry); later, on the owner's word.
 
 ## Done recently
 
-- [x] **Released v0.2.0-beta.5** (2026-12-09): the rescue system's own boot loader update works (since beta.2 the downloaded loader was never taken: the images folder needed spl-x2000e). Found by the emulator's Updates run of beta.4. Still to run there: beta.4 -> beta.5 rescue update, restart, loader 0.6 -> 0.7 from GitHub.
+- [x] **Released v0.2.0-beta.5** (2026-12-09): the rescue system's own boot loader update works (since beta.2 the downloaded loader was never taken: the images folder needed spl-x2000e). Found by the emulator's Updates run of beta.4. Passed there afterwards (2026-12-09): beta.4 -> beta.5 rescue update from GitHub, one-tap restart, loader 0.6 -> 0.7 from GitHub.
 - [x] **Released v0.2.0-beta.4** (2026-12-08): controller chips (back up and restore from window, CLI, rescue screen and web; from backups, slots, Creality firmware files and the internet), nocryboot 0.7 (one tap on the K1), K1 rescue without calibration, K1 Max Ethernet. Released on the owner's word before the emulator run was complete. The emulator's internet test found that nocry-rescue listed no firmware from the internet for the K1 family (its catalog id is CR4CU220812S11, not the model name; since beta.3): fixed before the tag was moved; both passed there afterwards (internet list and download, chips from it; 0.7 tap early, late, held, none).
 - [x] **Released v0.2.0-beta.2** (2026-11-27): rescue in the last 50 MiB of both slots (nocryboot 0.4), flash drives, web application, remote access, WPS, self-update, `install.sh`. beta.1 (rescue as a file on the data partition, nocryboot 0.2) was removed from GitHub so the two schemes are not mixed.
 - [x] **Released v0.2.0-beta.1** (2026-11-27): nocry-rescue on the board with touch interface and web pages, nocryboot 0.2 (hold the screen), NebulaOS catalog, boards over Wi-Fi, wording pass. Earlier pre-releases removed on the owner's request.
