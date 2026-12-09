@@ -48,7 +48,7 @@
 #include <linux/gpio.h>
 #endif
 
-#define VERSION    "0.1"
+#define VERSION    "0.2"
 #define FLASH_BASE 0x08000000u
 #define APP_BASE   0x08003000u
 #define APP_OFF    0x3000u
@@ -96,7 +96,7 @@ static const struct kind kinds[] = {
 };
 
 /* ---------- options ---------- */
-static const char *family = 0, *tty = 0, *chip = 0, *outdir = ".", *fwdir = 0;
+static const char *family = 0, *tty = 0, *chip = 0, *outdir = ".", *fwdir = 0, *prog_out = 0, *loader_image = 0, *loader_dir = 0;
 static const char *reset_mode = "auto", *method = "auto";
 static uint32_t opt_usart = 0, opt_kib = 0;
 static int opt_style = -1, force = 0, keep_dumper = 0, busy_check = 1, nohw = 0, wait_power = 60, verify_swd = 1, quiet = 0;
@@ -461,8 +461,19 @@ static void upload(const uint8_t *data, uint32_t len){
   if(a) die(3,"upload not accepted (%04x)%s", a & 0xffff, a == 0x21de ? ": flash write failed" : "");
 }
 static void start_app(void){
-  cmd(0x02); int a = answer(1500);
-  if(a != 0x758a) die(3,"the loader will not start the program (%04x): it does not count as valid", a & 0xffff);
+  for(int attempt = 0; ; attempt++){
+    cmd(0x02); int a = answer(1500);
+    if(a == 0x758a) return;
+    if(a >= 0) die(3,"the loader will not start the program (%04x): it does not count as valid", a & 0xffff);
+    /* no answer at all. Is the loader still there? Then the command was lost: once more. If it
+     * is not, the chip has left its loader, which is what the command asks for */
+    /* A loader that was restarted meanwhile (the K1's supply line is one for all its chips: a
+     * power cycle for one puts the others back at their start) takes no command before its
+     * handshake: give it that, then the command again. */
+    uint8_t v[25];
+    if(try_version(v,400) != 0 && handshake(1.0) != 0){ say("  the loader did not confirm the start and no longer answers: taken as started"); return; }
+    if(attempt) die(3,"the loader does not answer the start command (it answers others)");
+  }
 }
 static const struct kind *kind_of(const char *id){
   for(unsigned i = 0; i < sizeof kinds/sizeof *kinds; i++) if(!strncmp(id+9,kinds[i].sfx,3)) return &kinds[i];
@@ -598,20 +609,78 @@ static int sx1(int ap, int rnw, int a, uint32_t *d){
   } else { rb(); swd_cfg(1); }
   wbs(0,8); return ack;
 }
-static int sx(int ap, int rnw, int a, uint32_t *d){ int k = 0; for(int t = 0; t < 200; t++){ k = sx1(ap,rnw,a,d); if(k != 2) break; } return k; }
+/* A debug port that is not there (tests): $NOCRY_MCU_SWD_SIM names a file that is the chip's
+ * flash. Models what the code below relies on: posted reads, TAR auto-increment, access size,
+ * and the flash controller (unlock keys, page erase, halfwords that can only be written when
+ * erased). */
+static const char *sim_path; static uint8_t *sim_fl; static uint32_t sim_size, sim_csw, sim_tar, sim_post, sim_fctl, sim_fstat, sim_faddr; static int sim_key, sim_halt;
+static uint32_t sim_rd(uint32_t a){
+  uint32_t v = 0;
+  if(a >= FLASH_BASE && a + 4 <= FLASH_BASE + sim_size) memcpy(&v,sim_fl + (a - FLASH_BASE),4);
+  else if(a == 0x1FFFF7E0u) v = sim_size >> 10;
+  else if(a == 0x4002200Cu) v = sim_fstat;
+  else if(a == 0x40022010u) v = sim_fctl | (sim_key == 2 ? 0 : 0x80);
+  else if(a == 0xE000EDF0u) v = sim_halt ? 0x00030003 : 0;
+  return v;
+}
+static void sim_wr(uint32_t a, uint32_t v, int size){
+  if(a >= FLASH_BASE && a < FLASH_BASE + sim_size){
+    uint8_t *q = sim_fl + ((a - FLASH_BASE) & ~1u);
+    if(size != 1 || sim_key != 2 || !(sim_fctl & 1) || !sim_halt || q[0] != 0xff || q[1] != 0xff){ sim_fstat |= 4; return; }
+    uint16_t h = (uint16_t)(v >> ((a & 2)*8)); memcpy(q,&h,2); sim_fstat |= 0x20;
+  }
+  else if(a == 0x40022004u){ if(v == 0x45670123u && sim_key == 0) sim_key = 1; else if(v == 0xCDEF89ABu && sim_key == 1) sim_key = 2; else sim_key = 0; }
+  else if(a == 0x4002200Cu) sim_fstat &= ~(v & 0x34);
+  else if(a == 0x40022014u) sim_faddr = v;
+  else if(a == 0x40022010u){
+    if(sim_key != 2) return;
+    if(v & 0x80){ sim_key = 0; sim_fctl = 0; return; }
+    sim_fctl = v & 0x7f;
+    if((v & 0x42) == 0x42 && sim_faddr >= FLASH_BASE && sim_faddr < FLASH_BASE + sim_size){ memset(sim_fl + ((sim_faddr - FLASH_BASE) & ~0x7ffu),0xff,0x800); sim_fstat |= 0x20; sim_fctl &= ~0x40u; }
+  }
+  else if(a == 0xE000EDF0u) sim_halt = (v >> 16) == 0xA05F && (v & 3) == 3;
+  else if(a == 0xE000ED0Cu && (v >> 16) == 0x05FA && (v & 4)){ sim_key = 0; sim_fctl = 0; }
+}
+static int sim_sx(int ap, int rnw, int a, uint32_t *d){
+  int size = sim_csw & 7, step = (sim_csw & 0x10) ? 1 << size : 0;
+  if(!ap){
+    if(rnw){ *d = a == 0 ? 0x2BA01477u : a == 4 ? 0xF0000000u : a == 0xC ? sim_post : 0; }
+    return 1;
+  }
+  if(a == 0){ if(rnw){ *d = sim_post; sim_post = sim_csw; } else sim_csw = *d; }
+  else if(a == 4){ if(rnw){ *d = sim_post; sim_post = sim_tar; } else sim_tar = *d; }
+  else if(a == 0xC){
+    if(rnw){ *d = sim_post; sim_post = sim_rd(sim_tar); }
+    else sim_wr(sim_tar,*d,size);
+    sim_tar += step;
+  }
+  return 1;
+}
+static void sim_load(void){
+  long n = 0; FILE *f = fopen(sim_path,"rb"); if(!f) return;
+  fseek(f,0,SEEK_END); n = ftell(f); rewind(f);
+  sim_fl = malloc(n); sim_size = (uint32_t)n; if(fread(sim_fl,1,n,f) != (size_t)n) sim_size = 0; fclose(f);
+}
+static void sim_store(void){ FILE *f = sim_fl ? fopen(sim_path,"wb") : 0; if(f){ fwrite(sim_fl,1,sim_size,f); fclose(f); } free(sim_fl); sim_fl = 0; }
+
+static int sx(int ap, int rnw, int a, uint32_t *d){ int k = 0; if(sim_path) return sim_sx(ap,rnw,a,d); for(int t = 0; t < 200; t++){ k = sx1(ap,rnw,a,d); if(k != 2) break; } return k; }
+static uint32_t swd_idcode;
 static int swd_open(void){
+  if(sim_path){ uint32_t x = 0x23000012; sim_load(); if(!sim_size) return -1; swd_idcode = 0x2BA01477u; sim_halt = 0; sx(1,0,0,&x); return 0; }
   if(gpio_map()) return -1;
   swd_cfd = line_req("/dev/gpiochip0",6,1,0,"nocry-mcu-swd"); if(swd_cfd < 0) return -1;
   swd_dfd = line_req("/dev/gpiochip0",10,1,1,"nocry-mcu-swd"); if(swd_dfd < 0){ close(swd_cfd); swd_cfd = -1; return -1; }
   wbs(~0u,32); wbs(~0u,28); wbs(0xE79E,16); wbs(~0u,32); wbs(~0u,28); wbs(0,8);
   uint32_t v, x;
   if(sx(0,1,0,&v) != 1) return -1;                                 /* IDCODE */
+  swd_idcode = v;
   x = 0x1E; sx(0,0,0,&x); x = 0x50000000; sx(0,0,4,&x);            /* clear errors, power up */
   for(int i = 0; i < 100; i++){ if(sx(0,1,4,&v) == 1 && (v & 0xA0000000u) == 0xA0000000u) break; }
   x = 0; sx(0,0,8,&x); x = 0x23000012; if(sx(1,0,0,&x) != 1) return -1;   /* SELECT; CSW: 32-bit, auto-increment */
   return 0;
 }
 static void swd_close(void){
+  if(sim_path){ sim_store(); return; }
   if(swd_dfd >= 0){ swd_cfg(0); close(swd_dfd); swd_dfd = -1; }
   if(swd_cfd >= 0){ struct gpio_v2_line_config cc; memset(&cc,0,sizeof cc); cc.flags = GPIO_V2_LINE_FLAG_INPUT; ioctl(swd_cfd,GPIO_V2_LINE_SET_CONFIG_IOCTL,&cc); close(swd_cfd); swd_cfd = -1; }
 }
@@ -645,6 +714,135 @@ static uint8_t *swd_flash(uint32_t *size_out){
   swd_close(); return img;
 }
 
+/* ---------- writing the flash over SWD (K1 mainboard chip) ----------
+ * The core is stopped at its reset vector (so nothing of the chip's program runs, no watchdog
+ * is started), the flash controller of a GD32F30x/STM32F1 is driven through memory accesses:
+ * 2 KiB pages, halfword programming. Only pages that differ are touched; each is read back. */
+#define FMC_KEY 0x40022004u
+#define FMC_STAT 0x4002200Cu
+#define FMC_CTL 0x40022010u
+#define FMC_ADDR 0x40022014u
+#define DHCSR 0xE000EDF0u
+#define DEMCR 0xE000EDFCu
+#define AIRCR 0xE000ED0Cu
+#define SWD_PAGE 2048u
+static int swd_w32(uint32_t addr, uint32_t v){ uint32_t x = addr; if(sx(1,0,4,&x) != 1) return -1; x = v; return sx(1,0,0xC,&x) == 1 ? 0 : -1; }
+static int swd_r32(uint32_t addr, uint32_t *v){ uint32_t x = addr, d; return sx(1,0,4,&x) == 1 && sx(1,1,0xC,&d) == 1 && sx(0,1,0xC,v) == 1 ? 0 : -1; }
+static int swd_csw(uint32_t v){ return sx(1,0,0,&v) == 1 ? 0 : -1; }
+/* clear the errors that stick in the debug port after a fault (ABORT: STKCMPCLR WDERRCLR STKERRCLR ORUNERRCLR) */
+static void swd_abort(void){ uint32_t ab = 0x1E; if(!sim_path) sx(0,0,0,&ab); }
+/* stop the core at the first instruction after a reset */
+static int swd_halt(void){
+  uint32_t v = 0;
+  swd_w32(DHCSR,0xA05F0003u); swd_w32(DEMCR,1); swd_w32(AIRCR,0x05FA0004u);
+  if(!sim_path) msleep(100);
+  for(int t = 0; t < 20; t++){
+    if(swd_r32(DHCSR,&v) == 0 && (v & 0x20000)) return 0;
+    swd_abort(); swd_w32(DHCSR,0xA05F0003u); if(!sim_path) msleep(20);
+  }
+  return -1;
+}
+static void swd_run(void){ swd_w32(FMC_CTL,0x80); swd_w32(DEMCR,0); swd_w32(DHCSR,0xA05F0000u); swd_w32(AIRCR,0x05FA0004u); if(!sim_path) msleep(200); }
+static int fmc_wait(uint32_t *st){
+  double t = now() + 3;
+  do { if(swd_r32(FMC_STAT,st)) return -1; if(!(*st & 1)) return 0; } while(now() < t);
+  return -1;
+}
+/* cur: what the flash holds (kept up to date); want: what it shall hold. Returns pages written, -1 on failure */
+static int swd_program(uint8_t *cur, const uint8_t *want, uint32_t size){
+  uint32_t st = 0, differ = 0, done = 0; int pages = 0; double shown = 0;
+  for(uint32_t o = 0; o < size; o += SWD_PAGE) if(memcmp(cur+o,want+o,SWD_PAGE)) differ++;
+  if(!differ) return 0;
+  if(swd_halt()){ say("  the chip's core cannot be stopped over the debug port"); return -1; }
+  swd_w32(FMC_KEY,0x45670123u); swd_w32(FMC_KEY,0xCDEF89ABu);
+  if(swd_r32(FMC_CTL,&st) || (st & 0x80)){ say("  the chip's flash controller does not unlock"); return -1; }
+  for(uint32_t o = 0; o < size; o += SWD_PAGE){
+    if(!memcmp(cur+o,want+o,SWD_PAGE)) continue;
+    int ok = 0;
+    for(int attempt = 0; attempt < 3 && !ok; attempt++){
+      int erase = attempt > 0;
+      for(uint32_t i = 0; i < SWD_PAGE && !erase; i += 2) if(memcmp(cur+o+i,want+o+i,2) && (cur[o+i] != 0xff || cur[o+i+1] != 0xff)) erase = 1;
+      swd_abort();                                                  /* errors that stuck in the debug port from an attempt before */
+      swd_csw(0x23000012u);
+      if(fmc_wait(&st)) continue;                                   /* a halfword of the attempt before may still be under way: nothing is sent into that */
+      swd_w32(FMC_STAT,0x34);
+      if(erase){
+        swd_w32(FMC_CTL,2); swd_w32(FMC_ADDR,FLASH_BASE+o); swd_w32(FMC_CTL,0x42);
+        if(fmc_wait(&st) || (st & 0x14)){ swd_w32(FMC_CTL,0); continue; }
+        swd_w32(FMC_CTL,0); memset(cur+o,0xff,SWD_PAGE);
+      }
+      swd_w32(FMC_CTL,1); swd_csw(0x23000011u);                    /* halfwords, address counts up */
+      uint32_t next = 0xffffffffu; int bad = 0;
+      for(uint32_t i = 0; i < SWD_PAGE && !bad; i += 2){
+        if(!memcmp(cur+o+i,want+o+i,2)) continue;
+        uint32_t a = FLASH_BASE + o + i, x = a, d = (uint32_t)(want[o+i] | want[o+i+1] << 8) << ((a & 2)*8);
+        if(a != next || !(a & 0x3ff)){ if(sx(1,0,4,&x) != 1) bad = 1; }   /* the counter only runs inside 1 KiB */
+        if(!bad && sx(1,0,0xC,&d) != 1) bad = 1;
+        /* a halfword takes the chip 47.5 us typically, 215 us at most (GD32F303xB data sheet,
+         * table 4-21): ask the controller, with the halfword access that is set, until it is done */
+        for(double t = now() + 1; !bad; ){
+          uint32_t q = FMC_STAT, dummy, b;
+          if(sx(1,0,4,&q) != 1 || sx(1,1,0xC,&dummy) != 1 || sx(0,1,0xC,&b) != 1) bad = 1;
+          else if(!(b & 1)) break;
+          else if(now() > t) bad = 1;
+        }
+        next = 0xffffffffu;                                         /* the address register now points elsewhere */
+      }
+      swd_csw(0x23000012u);
+      if(fmc_wait(&st)) bad = 1;
+      swd_w32(FMC_CTL,0);
+      /* a fault in the read-back is a failed attempt like any other: the next one erases the page and starts again */
+      if(swd_read(FLASH_BASE+o,cur+o,SWD_PAGE,0)){ memset(cur+o,0,SWD_PAGE); continue; }
+      ok = !bad && !memcmp(cur+o,want+o,SWD_PAGE);
+    }
+    if(!ok){ say("  the page at %08x does not take what is written to it", FLASH_BASE+o); swd_w32(FMC_CTL,0x80); return -1; }
+    pages++; done++;
+    if(now()-shown >= 1){ shown = now(); say("  written %u of %u KiB", done*SWD_PAGE/1024, differ*SWD_PAGE/1024); }
+  }
+  swd_w32(FMC_CTL,0x80);
+  return pages;
+}
+
+/* a loader ID or program version inside an image: "mcu0_120_G32" */
+static int find_id(const uint8_t *b, long n, char id[13]){
+  for(long i = 0; i + 12 <= n; i++){
+    const uint8_t *q = b + i; int k, ok = q[4] == '_' && q[8] == '_' && q[9] >= 'A' && q[9] <= 'Z';
+    for(k = 0; ok && k < 4; k++) ok = (q[k] >= 'a' && q[k] <= 'z') || (q[k] >= '0' && q[k] <= '9');
+    for(k = 5; ok && k < 8; k++) ok = q[k] >= '0' && q[k] <= '9';
+    for(k = 10; ok && k < 12; k++) ok = (q[k] >= 'A' && q[k] <= 'Z') || (q[k] >= '0' && q[k] <= '9');
+    if(ok){ memcpy(id,q,12); id[12] = 0; return 1; }
+  }
+  id[0] = 0; return 0;
+}
+/* does this flash start with one of Creality's loaders? its ID then */
+static int loader_in(const uint8_t *b, long n, char id[13]){
+  uint32_t w[2];
+  id[0] = 0;
+  if(n < (long)APP_OFF) return 0;
+  memcpy(w,b,8);
+  if((w[0] & 3) || w[0] < 0x20000000u || w[0] > 0x20100000u || !(w[1] & 1) || w[1] < FLASH_BASE || w[1] >= APP_BASE) return 0;
+  return find_id(b,APP_OFF,id);
+}
+/* the program inside a whole image, as Creality's files hold it: from 0x3000 to its last byte */
+static uint32_t program_len(const uint8_t *img, uint32_t S){
+  uint32_t n = S;
+  while(n > APP_OFF && img[n-1] == 0xff) n--;
+  n = (n + 3) & ~3u; if(n > S) n = S;
+  return n > APP_OFF ? n - APP_OFF : 0;
+}
+/* a name that is not taken, or that holds exactly these bytes already: NAME.bin, NAME-2.bin ... */
+static void free_name(char *p, size_t n, const char *dir, const char *stem, const uint8_t *b, uint32_t len){
+  for(int k = 1; k < 1000; k++){
+    if(k == 1) snprintf(p,n,"%s/%s.bin",dir,stem); else snprintf(p,n,"%s/%s-%d.bin",dir,stem,k);
+    long have = 0; uint8_t *old = read_file(p,&have);
+    if(!old) return;
+    int same = have == (long)len && !memcmp(old,b,len); free(old);
+    if(same) return;
+  }
+}
+
+static int app_version_at(const uint8_t *v);
+
 /* ---------- commands ---------- */
 static const struct port *port_of(void){
   for(int i = 0; i < ntab; i++)
@@ -664,7 +862,8 @@ static void print_info(const struct port *p){
   printf("loader=%s\n", lid);
   printf("app=%s\n", app_valid() ? lver : "");
   printf("kind=%s\n", k ? k->chip : "unknown");
-  printf("read=%s\n", p && p->swd && !nohw && strcmp(method,"loader") ? "swd" : app_valid() && k ? "loader" : "no");
+  printf("read=%s\n", p && p->swd && (!nohw || sim_path) && strcmp(method,"loader") ? "swd" : app_valid() && k ? "loader" : "no");
+  printf("write=%s\n", p && p->swd && (!nohw || sim_path) && strcmp(method,"loader") ? "full" : "program");
   printf("entered=%s\n", entered ? entered : "");
 }
 
@@ -691,10 +890,22 @@ static int do_scan(void){
     if(!r[i].ok) continue;
     tty = tab[i].tty; open_tty();
     strcpy(lid,r[i].id); strcpy(lver,r[i].ver); entered = r[i].how;
+    /* a reset for a later chip can have restarted this one's loader: it then wants its handshake again */
+    { uint8_t v[25]; if(try_version(v,300) != 0) handshake(1.0); }
     if(found++) printf("\n");
     print_info(&tab[i]);
     if(app_valid()) start_app();
     close_tty();
+  }
+  for(int i = 0; i < ntab; i++){
+    if(r[i].ok || !tab[i].swd || (nohw && !sim_path) || !strcmp(method,"loader")) continue;
+    uint32_t S = 0; uint8_t *img = swd_flash(&S); char id[13] = "";
+    if(!img) continue;
+    loader_in(img,S,id);
+    if(found++) printf("\n");
+    printf("chip=%s\ntty=%s\nloader=%s\napp=\nkind=\nread=swd\nwrite=full\nstate=%s\n", tab[i].chip, tab[i].tty, id,
+           *id ? "its loader is there but does not answer" : "it holds no loader");
+    free(img);
   }
   keep_lines_held();
   if(!found) die(2,"no chip answered (%s)", family && !strcmp(family,"k1") ? "is the board powered?" : "is the printer switched on, and the ribbon cable in?");
@@ -717,18 +928,51 @@ static int do_info(void){
   return 0;
 }
 
+static int out_is_dir(void){ struct stat st; return stat(outdir,&st) == 0 && S_ISDIR(st.st_mode); }
 static void out_path(char *p, size_t n, const char *suffix){
-  struct stat st;
-  if(stat(outdir,&st) == 0 && S_ISDIR(st.st_mode)) snprintf(p,n,"%s/%s-%s%s.bin",outdir,lid,app_valid() ? lver : "noapp",suffix);
+  if(out_is_dir()) snprintf(p,n,"%s/%s-%s%s.bin",outdir,lid,app_valid() ? lver : "noapp",suffix);
   else if(*suffix) snprintf(p,n,"%s%s",outdir,suffix);
   else snprintf(p,n,"%s",outdir);
 }
+/* What a backup leaves: the whole flash (loader and program), and the program alone as
+ * Creality's own files hold it. In a folder: <loader ID>-<version>-full.bin and
+ * <loader ID>-<version>.bin, never over a file that holds something else. */
+static void save_backup(const uint8_t *img, uint32_t S, const char *how){
+  char full[600], prog[600] = "", stem[80]; uint32_t pl = app_valid() ? program_len(img,S) : 0;
+  if(out_is_dir()){
+    snprintf(stem,sizeof stem,"%s-%s-full",lid,app_valid() ? lver : "noapp"); free_name(full,sizeof full,outdir,stem,img,S);
+    if(pl){ snprintf(stem,sizeof stem,"%s-%s",lid,lver); free_name(prog,sizeof prog,outdir,stem,img+APP_OFF,pl); }
+  } else {
+    snprintf(full,sizeof full,"%s",outdir);
+    if(pl && prog_out) snprintf(prog,sizeof prog,"%s",prog_out);
+  }
+  save(full,img,S);
+  if(*prog) save(prog,img+APP_OFF,pl);
+  printf("file=%s\nbytes=%u\nloader=%s\napp=%s\nmethod=%s\n", full, S, lid, app_valid() ? lver : "", how);
+  if(*prog) printf("program_file=%s\nprogram_bytes=%u\n", prog, pl);
+}
 
 static int do_backup(void){
-  enter_or_die();
+  pick_port();
   const struct port *p = port_of();
+  int can_swd = p && p->swd && (!nohw || sim_path) && strcmp(method,"loader"), did = 0, silent = 0;
+  if(busy_check) tty_free_or_die();
+  if(can_swd && access(tty,F_OK)) silent = 1;
+  else { open_tty(); if(enter_loader(&did,can_swd ? 0 : 1)){ if(!can_swd) die(2,"no answer from the chip's loader on %s", tty); silent = 1; } }
+  if(silent){
+    /* nothing answers on the serial line, but the debug port may: save what the chip holds */
+    say("The chip's loader does not answer; reading the flash over the debug port");
+    uint32_t S = 0; uint8_t *img = swd_flash(&S);
+    if(!img) die(2,"the chip answers neither on %s nor on its debug port", tty);
+    if(!loader_in(img,S,lid)) snprintf(lid,sizeof lid,"%.4s_000_UNK",p->chip);
+    lver[0] = 0; if(S > APP_OFF + 0x20C && app_version_at(img+APP_OFF+0x200)){ memcpy(lver,img+APP_OFF+0x200,12); lver[12] = 0; }
+    keep_lines_held();
+    save_backup(img,S,"swd");
+    printf("answers=no\n");
+    return 0;
+  }
   const struct kind *k = kind_of(lid);
-  char path[600], name[600];
+  char name[600];
   say("Loader %s, program %s (%s)", lid, app_valid() ? lver : "none", entered);
 
   if(p && p->swd && strcmp(method,"loader")){
@@ -739,10 +983,9 @@ static int do_backup(void){
       /* the same read twice: a bit lost on the wires shows */
       if(!again || swd_open() || swd_read(FLASH_BASE,again,S,0) || memcmp(img,again,S)){ swd_close(); die(4,"two reads over the debug port differ"); }
       swd_close(); free(again);
-      out_path(path,sizeof path,""); save(path,img,S);
       if(app_valid()) start_app();
       keep_lines_held();
-      printf("file=%s\nbytes=%u\nloader=%s\napp=%s\nmethod=swd\n", path, S, lid, app_valid() ? lver : "");
+      save_backup(img,S,"swd");
       return 0;
     }
     if(!strcmp(method,"swd")) die(4,"the chip's debug port does not answer");
@@ -802,8 +1045,7 @@ static int do_backup(void){
     die(5,"cannot rebuild the chip's first 56 bytes (%s). The reader stays in the chip; what was read is in %s", whyr, name);
   }
   memcpy(img+APP_OFF,orig,STREAM_LEN);
-  out_path(path,sizeof path,""); save(path,img,S);
-  if(keep_dumper){ keep_lines_held(); printf("file=%s\nbytes=%u\nloader=%s\napp=%s\nmethod=loader\nreader=left\n", path, S, lid, lver); return 0; }
+  if(keep_dumper){ keep_lines_held(); save_backup(img,S,"loader"); printf("reader=left\n"); return 0; }
 
   /* the chip is in its loader (it restarted itself after the second read) */
   uint8_t before[25], v2[25]; memcpy(before,version,25);
@@ -811,7 +1053,7 @@ static int do_backup(void){
   if(try_version(v2,1500) || memcmp(v2,before,25)) die(6,"the chip's version reads differently after writing its first bytes back");
   start_app();
   keep_lines_held();
-  printf("file=%s\nbytes=%u\nloader=%s\napp=%s\nmethod=loader\n", path, S, lid, lver);
+  save_backup(img,S,"loader");
   return 0;
 }
 
@@ -878,7 +1120,125 @@ static int do_flash(const char *file){
   }
   start_app();
   keep_lines_held();
-  printf("loader=%s\napp=%s\nbytes=%ld\nverified=%s\n", lid, fver, alen, verified ? "swd" : "version");
+  printf("loader=%s\napp=%s\nbytes=%ld\nwrote=program\nmethod=loader\nverified=%s\n", lid, fver, alen, verified ? "swd" : "version");
+  return 0;
+}
+
+/* a whole image with this loader ID among the -full.bin files of a folder (malloc), or 0 */
+static uint8_t *loader_from_dir(const char *dir, const char *want, long *len, char *path, size_t plen){
+  DIR *d = opendir(dir); struct dirent *e; uint8_t *b = 0;
+  if(!d) return 0;
+  while(!b && (e = readdir(d))){
+    size_t n = strlen(e->d_name); char id[13];
+    if(n < 9 || strcmp(e->d_name + n - 4,".bin") || !strstr(e->d_name,"-full")) continue;
+    snprintf(path,plen,"%s/%s",dir,e->d_name);
+    b = read_file(path,len);
+    if(b && !(loader_in(b,*len,id) && !strcmp(id,want))){ free(b); b = 0; }
+  }
+  closedir(d);
+  return b;
+}
+
+/* Put a chip back as a file says. A chip that can be written over its debug port (K1 mcu0)
+ * takes a whole image, loader included, and needs no working loader for that; a program file
+ * goes in beside the loader that is in the chip, or beside the loader of a whole image
+ * (--loader-image, --loader-dir) when the chip holds none. Every other chip takes the program
+ * part through its loader. */
+static int do_restore(const char *file){
+  pick_port();
+  const struct port *p = port_of();
+  if(!(p && p->swd && (!nohw || sim_path) && strcmp(method,"loader"))) return do_flash(file);
+
+  long len = 0; uint8_t *b = read_file(file,&len); if(!b) die(1,"%s: cannot read it", file);
+  const char *base = strrchr(file,'/'); base = base ? base+1 : file;
+  char fid[13] = "", cid[13] = "", nid[13] = "", lsrc[600] = "";
+  int named = strlen(base) > 13 && base[4] == '_' && base[8] == '_' && base[12] == '-';
+  if(named){ memcpy(nid,base,12); nid[12] = 0; }
+  int full = len >= (long)(APP_OFF + 0x20C) && loader_in(b,len,fid);
+
+  say("Reading the chip's flash over the debug port");
+  uint32_t S = 0; uint8_t *cur = swd_flash(&S);
+  if(!cur){
+    if(!strcmp(method,"swd")) die(4,"the chip's debug port does not answer");
+    say("  the debug port does not answer; writing the program through the loader instead");
+    return do_flash(file);
+  }
+  if(S < 256*1024 || S > 512*1024 || (S % SWD_PAGE)) die(5,"a chip with %u KiB of flash: writing over the debug port is only known for 256 to 512 KiB (2 KiB pages)", S >> 10);
+  int has_loader = loader_in(cur,S,cid);
+  uint8_t *want = malloc(S); if(!want) die(1,"out of memory");
+  memcpy(want,cur,S);
+  const char *wrote; char fver[13] = "";
+
+  if(full){
+    if((uint32_t)len != S) die(5,"%s is an image of %ld KiB, the chip has %u KiB; nothing written", file, len >> 10, S >> 10);
+    if(strncmp(fid,p->chip,4) && !force) die(5,"the image is of a %.4s chip, this is %s; nothing written (--force to write it anyway)", fid, p->chip);
+    if(has_loader && strcmp(fid,cid) && !force) die(5,"the image's loader is %s, the chip's is %s (another board revision or chip type); nothing written (--force to write it anyway)", fid, cid);
+    memcpy(want,b,S); wrote = "full";
+    if(app_version_at(b+APP_OFF+0x200)){ memcpy(fver,b+APP_OFF+0x200,12); fver[12] = 0; }
+    say("Whole image: loader %s, program %s", fid, *fver ? fver : "none");
+  } else {
+    long alen; int whole;
+    const uint8_t *app = load_app(file,&alen,&whole);
+    memcpy(fver,app+0x200,12); fver[12] = 0;
+    if(strncmp(fver,p->chip,4) && !force) die(5,"the file is a program for %.4s, the chip is %s; nothing written (--force to write it anyway)", fver, p->chip);
+    if(APP_OFF + (uint32_t)alen > S) die(5,"the program does not fit the chip's flash");
+    if(has_loader){
+      if(named && strcmp(nid,cid) && !force) die(5,"the file's name says it is for loader %s, this chip's is %s (another board revision or chip type); nothing written (--force to write it anyway)", nid, cid);
+      strcpy(fid,cid); wrote = "program";
+      say("Program %s beside the chip's loader %s", fver, cid);
+    } else {
+      long ll = 0; uint8_t *li = 0;
+      if(loader_image){ li = read_file(loader_image,&ll); snprintf(lsrc,sizeof lsrc,"%s",loader_image); if(!li || !loader_in(li,ll,fid)) die(5,"%s: not a whole image with one of Creality's loaders", loader_image); }
+      else if(loader_dir && named) li = loader_from_dir(loader_dir,nid,&ll,lsrc,sizeof lsrc);
+      if(!li) die(5,"the chip holds no loader, and %s is a program alone. Give a whole image of such a chip (a -full.bin from a backup%s) and the loader is taken from it; nothing written", file, named ? "" : "; the program file must keep Creality's name so the right one is found");
+      loader_in(li,ll,fid);
+      if(strncmp(fid,p->chip,4) && !force) die(5,"the loader in %s is of a %.4s chip, this is %s; nothing written", lsrc, fid, p->chip);
+      if(named && strcmp(nid,fid) && !force) die(5,"the program's name says it is for loader %s, %s holds loader %s; nothing written (--force to write it anyway)", nid, lsrc, fid);
+      memset(want,0xff,S); memcpy(want,li,APP_OFF); wrote = "full"; free(li);
+      say("The chip holds no loader: loader %s from %s, program %s", fid, lsrc, fver);
+    }
+    memcpy(want+APP_OFF,app,alen);
+  }
+
+  int pages = 0;
+  if(!memcmp(cur,want,S)) say("The chip holds exactly this already; nothing to write");
+  else {
+    uint32_t differ = 0; for(uint32_t o = 0; o < S; o += SWD_PAGE) if(memcmp(cur+o,want+o,SWD_PAGE)) differ++;
+    say("Writing %u KiB over the debug port (the pages that differ)", differ*SWD_PAGE/1024);
+    if(swd_open()){ swd_close(); die(4,"the chip's debug port does not answer"); }
+    pages = swd_program(cur,want,S);
+    if(pages >= 0){                                                 /* the whole flash read back; a fault in that read is read again */
+      int r = -1; for(int t = 0; t < 3 && r; t++){ swd_abort(); swd_csw(0x23000012u); r = swd_read(FLASH_BASE,cur,S,0); }
+      if(r || memcmp(cur,want,S)) pages = -1;
+    }
+    if(pages < 0){ swd_run(); swd_close(); die(6,"writing over the debug port failed. The chip's flash is incomplete; run this again (the debug port does not need the chip's loader)"); }
+    say("  read back: equal to the file");
+    swd_run(); swd_close();
+  }
+  /* does the loader answer now? */
+  int answers = 0;
+  if(!access(tty,F_OK)){
+    int did_gpio = 0; open_tty();
+    if(enter_loader(&did_gpio,0) == 0){ answers = 1; if(app_valid()) start_app(); }
+  }
+  keep_lines_held();
+  printf("loader=%s\napp=%s\nbytes=%u\nwrote=%s\nmethod=swd\npages=%d\nverified=swd\nanswers=%s\n", fid, fver, S, wrote, pages, answers ? "yes" : "no");
+  return 0;
+}
+
+/* what a file is, for lists: kind=full|program, loader= (inside a whole image, else from Creality's file name), app= */
+static int do_describe(const char *file){
+  long len = 0; uint8_t *b = read_file(file,&len); char id[13] = "", ver[13] = "";
+  if(!b) die(1,"%s: cannot read it", file);
+  const char *base = strrchr(file,'/'); base = base ? base+1 : file;
+  const char *kind = 0;
+  if(len >= (long)(APP_OFF + 0x20C) && (loader_in(b,len,id) || app_version_at(b+APP_OFF+0x200))){
+    kind = *id ? "full" : "program-of-image";
+    if(app_version_at(b+APP_OFF+0x200)) memcpy(ver,b+APP_OFF+0x200,12);
+  } else if(len >= 0x20C && app_version_at(b+0x200)){ kind = "program"; memcpy(ver,b+0x200,12); }
+  if(!kind) die(5,"%s: neither a chip's program nor an image of a chip's flash", file);
+  if(!*id && strlen(base) > 13 && base[4] == '_' && base[8] == '_' && base[12] == '-'){ memcpy(id,base,12); id[12] = 0; }
+  printf("kind=%s\nloader=%s\napp=%s\nbytes=%ld\n", kind, id, ver, len);
   return 0;
 }
 
@@ -904,14 +1264,22 @@ static void usage(void){
     "  ports                 the chips a board of this family can have: name, serial line, how it is read\n"
     "  scan                  every chip that answers: loader ID, program version (key=value lines)\n"
     "  info                  the same for one chip\n"
-    "  backup                save the chip's whole flash into --out (a folder, or a file name)\n"
-    "  flash FILE            write a program: Creality's file, or the program part of a saved image\n"
+    "  backup                save the chip's flash into --out: in a folder as <loader ID>-<version>-full.bin (whole\n"
+    "                        flash) and <loader ID>-<version>.bin (the program, as Creality's files); or --out FILE\n"
+    "                        for the whole flash and --program-out FILE for the program\n"
+    "  flash FILE            write a program through the loader: Creality's file, or the program part of a saved image\n"
+    "  restore FILE          put the chip back as FILE says: a whole image goes in whole where the chip can be\n"
+    "                        written over its debug port (K1 mcu0, loader included, no working loader needed);\n"
+    "                        a program file, or any file for another chip, goes in through the loader\n"
+    "  describe FILE         what a file is: kind=full|program, loader=, app=\n"
     "  repair FILE           write back only the first 56 bytes, from this chip's saved image\n"
     "options:\n"
     "  --family k1|nebula    the board family (or NOCRY_FAMILY)\n"
     "  --chip NAME           mcu0, noz0 or bed0;  --tty DEV   a serial line instead\n"
     "  --port NAME=DEV       a chip's serial line, in place of the family's table (may be repeated)\n"
     "  --out PATH            where `backup` writes (default: the current folder)\n"
+    "  --loader-image FILE   restore: a whole image whose loader is used when the chip holds none\n"
+    "  --loader-dir DIR      restore: a folder of -full.bin images to find that loader in\n"
     "  --fw-dir DIR          Creality's chip programs (/usr/share/klipper/fw of a firmware), to check a backup against\n"
     "  --reset M             auto (default), gpio, klipper, power (wait for the printer to be switched on), none\n"
     "  --wait N              seconds to wait for the power to be switched (default 60; 0: do not ask)\n"
@@ -926,6 +1294,11 @@ static void usage(void){
 int main(int argc, char **argv){
   const char *command = 0, *file = 0;
   family = getenv("NOCRY_FAMILY");
+  if(!family){            /* the rescue images say in their device tree which boards they are built for */
+    char m[96] = ""; FILE *f = fopen("/proc/device-tree/model","r");
+    if(f){ if(!fgets(m,sizeof m,f)) m[0] = 0; fclose(f); }
+    if(strstr(m,"nocry-rescue (Creality K1")) family = "k1"; else if(strstr(m,"nocry-rescue (Creality Nebula")) family = "nebula";
+  }
   for(int i = 1; i < argc; i++){
     const char *a = argv[i]; const char *v = i+1 < argc ? argv[i+1] : 0;
     if(!strcmp(a,"--family") && v){ family = v; i++; }
@@ -937,6 +1310,9 @@ int main(int argc, char **argv){
     }
     else if(!strcmp(a,"--out") && v){ outdir = v; i++; }
     else if(!strcmp(a,"--fw-dir") && v){ fwdir = v; i++; }
+    else if(!strcmp(a,"--program-out") && v){ prog_out = v; i++; }
+    else if(!strcmp(a,"--loader-image") && v){ loader_image = v; i++; }
+    else if(!strcmp(a,"--loader-dir") && v){ loader_dir = v; i++; }
     else if(!strcmp(a,"--reset") && v){ reset_mode = v; i++; }
     else if(!strcmp(a,"--method") && v){ method = v; i++; }
     else if(!strcmp(a,"--wait") && v){ wait_power = atoi(v); i++; }
@@ -959,13 +1335,18 @@ int main(int argc, char **argv){
   if(strcmp(method,"auto") && strcmp(method,"swd") && strcmp(method,"loader")) die(1,"--method: auto, swd or loader");
   if(family && strcmp(family,"k1") && strcmp(family,"nebula")) die(1,"--family: k1 or nebula");
   if(!ntab) for(int i = 0; i < (int)(sizeof ports/sizeof *ports); i++) if(family && !strcmp(ports[i].family,family)) tab[ntab++] = ports[i];
+  if(!strcmp(command,"describe") && file) return do_describe(file);
   if(!ntab && !tty) die(1,"which board family? give --family k1|nebula (or --tty DEV, or --port NAME=DEV)");
+  sim_path = getenv("NOCRY_MCU_SWD_SIM");
+  if(sim_path) for(int i = 0; i < ntab; i++) if(!strcmp(tab[i].chip,"mcu0")) tab[i].swd = 1;
   setvbuf(stdout,0,_IOLBF,0);
   if(!strcmp(command,"ports")) return do_ports();
   if(!strcmp(command,"scan")) return do_scan();
   if(!strcmp(command,"info")) return do_info();
   if(!strcmp(command,"backup")) return do_backup();
   if(!strcmp(command,"flash") && file) return do_flash(file);
+  if(!strcmp(command,"restore") && file) return do_restore(file);
+  if(!strcmp(command,"describe") && file) return do_describe(file);
   if(!strcmp(command,"repair") && file) return do_repair(file);
   usage();
   return 1;

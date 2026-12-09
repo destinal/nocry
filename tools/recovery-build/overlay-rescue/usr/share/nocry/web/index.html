@@ -142,6 +142,8 @@ function dialog(html, wire) {
   });
 }
 const confirmBox = (title, text, go, danger) => dialog(`<h2>${esc(title)}</h2><p>${text}</p><div class="row" style="justify-content:flex-end"><button class="sec" data-v="">Cancel</button><button class="${danger ? "danger" : ""}" data-v="y">${esc(go)}</button></div>`);
+/* the question after "install" or "restore": the controller chips as well? "y" with, "n" without, "" not at all */
+const chipsToo = (text, both, only) => dialog(`<h2>Controller chips too?</h2><p>${text}</p><div class="row" style="justify-content:flex-end"><button class="sec" data-v="">Cancel</button><button class="danger" data-v="n">${esc(only)}</button><button class="danger" data-v="y">${esc(both)}</button></div>`);
 const info = (title, text) => dialog(`<h2>${esc(title)}</h2><p>${text}</p><div class="row" style="justify-content:flex-end"><button data-v="">OK</button></div>`);
 /* an action that answers at once: say what went wrong, or what was done */
 async function run(verb, args, okMsg) {
@@ -277,6 +279,8 @@ views.home = {
 };
 async function reboot() {
   if (busyJob()) return info("A job is running", "Cancel it or let it finish first.");
+  const lost = ((await get("mcu-unsaved").catch(() => ({}))).text || "").split("\n").filter(Boolean).map(n => n.endsWith("-before") ? n.slice(0, -7) + " (before its last write)" : n);
+  if (lost.length && !await confirmBox("Reboot and lose chip backups?", `Chip images not saved anywhere: ${esc(lost.join(", "))}. They are in memory only and are lost at the restart. Download them under Controller chips first, or back up again with a flash drive in.`, "Reboot anyway")) return;
   if (await confirmBox("Reboot?", "Leaves rescue and boots the active slot. This page stops responding; the rescue system must be started again to come back.", "Reboot")) { await act("restart"); view().innerHTML = head("Rebooting") + '<div class="card"><p>The board is booting the active slot. This page will stop responding.</p></div>'; }
 }
 
@@ -388,7 +392,9 @@ views.install = {
       ${p.need_choice ? '<div class="note err">The printer model must be selected first. Use nocry on a computer.</div>' : none ? '<div class="note">Nothing to write: this firmware is already installed there.</div>' : ""}
       <div class="row"><button class="sec" id="fdis">Discard</button>${p.need_choice || none ? "" : '<button id="fgo">Install</button>'}</div></div>`;
     $("#fdis").onclick = async () => { await run("fw-discard"); this.pending(); };
-    const go = $("#fgo"); if (go) go.onclick = async () => { if (await confirmBox("Install this firmware?", p.slot ? "The inactive slot is overwritten. The active slot is not changed." : "Slot A is overwritten and becomes the active slot. userdata is preserved.", "Install", true)) { await run("fw-install"); this.pending(); } };
+    const go = $("#fgo"); if (go) go.onclick = async () => { if (await confirmBox("Install this firmware?", p.slot ? "The inactive slot is overwritten. The active slot is not changed." : "Slot A is overwritten and becomes the active slot. userdata is preserved.", "Install", true)) {
+      const c = await chipsToo("This firmware carries programs for the printer's controller chips (mainboard, tool head, bed). After the install, every chip whose program differs can be written with the one from this firmware; each chip's flash is saved first. If it has none for a chip, or no chip answers, nothing is written: choose another source under Controller chips then.", "Firmware and chips", "Firmware only");
+      if (c) { await run("fw-install", c === "y" ? ["chips"] : []); this.pending(); } } };
   },
   async draw() {
     document.querySelectorAll("#tabs button").forEach(b => b.classList.toggle("on", b.dataset.t === this.tab));
@@ -466,7 +472,10 @@ views.usb = {
       if (r2.rc) return info("Cannot restore this file", esc(r2.text));
       if (p.kind === "full" && p.identity !== "same") return info("Backup of another board", "The identity record in this image differs from this board's. Restoring it would replace the serial number. Use nocry on a computer for that.");
       const nosum = p.checksum === "yes" ? "" : " There is no checksum file beside it: the image cannot be verified before it is written.";
-      if (await confirmBox(p.kind === "full" ? "Restore the entire eMMC?" : `Restore ${esc(p.part)}?`, (p.kind === "full" ? `Overwrites the whole storage with <b>${esc(base(b[4]))}</b>: boot loader, both slots, settings and files. Intact copies of the rescue image are kept.` : `Overwrites the partition ${esc(p.part)} with <b>${esc(base(b[4]))}</b>.`) + " Only what differs is written; all of it is verified." + nosum, "Restore", true)) run("usb-restore", [b[4]]);
+      if (await confirmBox(p.kind === "full" ? "Restore the entire eMMC?" : `Restore ${esc(p.part)}?`, (p.kind === "full" ? `Overwrites the whole storage with <b>${esc(base(b[4]))}</b>: boot loader, both slots, settings and files. Intact copies of the rescue image are kept.` : `Overwrites the partition ${esc(p.part)} with <b>${esc(base(b[4]))}</b>.`) + " Only what differs is written; all of it is verified." + nosum, "Restore", true)) {
+        const c = p.kind !== "full" ? "n" : await chipsToo("After the storage, every controller chip can be put back from its backup on this drive (<code>nocry-backups/chips</code>); each chip's flash is saved first. A chip with no backup there, or with several versions, is left alone: choose under Controller chips then.", "Storage and chips", "Storage only");
+        if (c) run("usb-restore", c === "y" ? [b[4], "chips"] : [b[4]]);
+      }
     };
   },
 };
@@ -502,9 +511,23 @@ views.repair = {
   show() {
     view().innerHTML = head("Repair") + `<div class="grid">
       <div class="card"><h2>File systems</h2><p class="dim small">Runs e2fsck and repairs errors. Do not interrupt it once started.</p><div class="row"><button class="sec" data-ck="data">Check userdata</button><button class="sec" data-ck="settings">Check rootfs_data</button></div></div>
+      <div class="card"><h2>Controller chips</h2><p class="dim small">Restarts the mainboard, tool head and bed chips, asks each through its boot loader and starts it again: which answer, and which program each holds.</p><div id="cc"><button class="sec" id="cgo">Check the chips</button></div></div>
       <div class="card"><h2>Storage health</h2><div id="hl"><button class="sec" id="hgo">Read eMMC health</button></div></div>
       <div class="card"><h2>Wipe system overlay</h2><p class="dim small">Erases rootfs_data: installed packages, root access tools, changed system files. Print files and printer configuration are preserved.</p><div class="row"><button class="danger" data-rs="mods">Wipe overlay</button></div></div>
       <div class="card"><h2>Factory reset</h2><p class="dim small">Erases rootfs_data and userdata: all settings and files. The firmware in both slots and the serial number are preserved.</p><div class="row"><button class="danger" data-rs="all">Factory reset</button></div></div></div>`;
+    $("#cgo").onclick = async () => {
+      $("#cc").innerHTML = loading; const r = await get("mcu-check"), act = (kv(r.text).active || "a").toUpperCase(), where = { mcu0: "mainboard", noz0: "tool head", noz1: "tool head", bed0: "bed" };
+      const chips = r.text.split("\n\n").map(kv).filter(c => c.chip); let bad = 0;
+      const rowsHtml = chips.map(c => {
+        let t;
+        if (c.result === "no-answer") { bad++; t = `<b>no answer</b> on ${esc(c.tty)}`; }
+        else if (c.state) { bad++; t = esc(c.state); }
+        else { if (!c.app) bad++; t = `boot loader ${esc(c.loader)} answers <span class="dim">(${esc(c.entered || "")})</span>, program ${c.app ? esc(c.app) : "<b>none</b>"}${c.fw && c.app ? (c.fw === c.app ? `, as in slot ${act}` : `; slot ${act}'s firmware has ${esc(c.fw)}`) : ""}`; }
+        return `<dt>${esc(c.chip)} <span class="dim">${where[c.chip] || ""}</span></dt><dd>${t}</dd>`; }).join("");
+      $("#cc").innerHTML = r.rc ? `<div class="note err">${esc(r.text)}</div>` : !chips.length ? `<div class="note">This board family's chips are not known here.</div>` :
+        `<dl class="kv">${rowsHtml}</dl><div class="note small${bad ? " err" : ""}">${bad ? "Not all well. A chip that does not answer: is the board in the printer, the printer switched on, the cable to that part plugged in?" : "All chips answer."}</div><div class="row"><button class="sec" id="cgo2">Check again</button></div>`;
+      const again = $("#cgo2"); if (again) again.onclick = () => this.show();
+    };
     $("#hgo").onclick = async () => { const r = await get("health"), h = kv(r.text); $("#hl").innerHTML = r.rc ? `<div class="note err">${esc(r.text)}</div>` : `<dl class="kv"><dt>Device</dt><dd>${esc(h.chip)}</dd><dt>Wear (type A / B)</dt><dd>${esc(h.wear_a)} % / ${esc(h.wear_b)} %</dd><dt>Spare blocks</dt><dd>${esc(h.spare)}</dd><dt>userdata</dt><dd>${esc(h.data_state)}</dd></dl>`; };
     view().onclick = async e => {
       const ck = e.target.dataset.ck, rs = e.target.dataset.rs;
@@ -535,33 +558,60 @@ views.boot = {
 /* the printer's controller chips: mcu0 on the mainboard, noz0 on the tool head, bed0 under the bed */
 views.chips = {
   async show() {
-    view().innerHTML = head("Controller chips", "the printer's mainboard, tool head and bed chips: save their flash, write their programs") + '<div class="grid" id="g">' + loading + "</div>";
+    view().innerHTML = head("Controller chips", "the printer's mainboard, tool head and bed chips: back up and restore their flash") + '<div class="grid" id="g">' + loading + "</div>";
     const r = await get("mcu-scan"); if (current !== "chips") return;
-    const chips = r.text.split("\n\n").map(kv).filter(c => c.loader);
+    const chips = r.text.split("\n\n").map(kv).filter(c => c.chip), active = (kv(r.text).active || "a"), net = kv(r.text).net || "";
     if (r.rc || !chips.length) { $("#g").innerHTML = `<div class="card wide"><div class="note">${esc(r.text.trim() || "No chip answered.")}</div><p class="dim small">The board must be in the printer and the printer switched on. A chip whose program does not run answers only in the first seconds after power-on.</p><div class="row"><button class="sec" id="again">Ask again</button></div></div>`; $("#again").onclick = () => this.show(); return; }
     const saved = {}; for (const c of chips) for (const k of [c.chip, c.chip + "-before"]) saved[k] = kv((await get("mcu-saved", k)).text);
+    const drive = !(await get("usb-chips")).rc;     /* a flash drive is mounted */
     if (current !== "chips") return;
     const where = { mcu0: "mainboard", noz0: "tool head", bed0: "bed" };
-    const dl = (k, what) => saved[k].bytes ? `<p class="small"><a href="/dl/mcu?c=${k}">${what}</a> <span class="dim">${esc(saved[k].loader)}, ${esc(saved[k].app || "no program")}, ${size(saved[k].bytes)}; kept until the restart</span></p>` : "";
-    $("#g").innerHTML = chips.map(c => `<div class="card"><h2>${esc(c.chip)} <span class="dim small">${where[c.chip] || ""}</span></h2>
-      <dl class="kv"><dt>Boot loader</dt><dd>${esc(c.loader)}</dd><dt>Program</dt><dd>${esc(c.app || "none")}</dd><dt>Type</dt><dd>${esc(c.kind)}</dd><dt>Active slot's firmware has</dt><dd>${esc(c.fw || "no program for it")}</dd></dl>
-      ${dl(c.chip, "Download the saved image")}${dl(c.chip + "-before", "Download the flash as it was before the last write")}
-      <div class="row">${c.read !== "no" ? `<button class="sec" data-save="${esc(c.chip)}">Save flash</button>` : ""}${c.fw ? `<button class="danger" data-fw="${esc(c.chip)}">Write ${esc(c.fw)}</button>` : ""}<button class="danger" data-up="${esc(c.chip)}">Write a file…</button></div></div>`).join("");
+    const dl = (k, what) => { const v = saved[k]; if (!v.bytes) return "";
+      const stem = `${v.loader}-${v.app || "noapp"}${k.endsWith("-before") ? "-before" : ""}`;
+      return `<p class="small">${what}: ${v.program_bytes ? `<a href="/dl/mcu?c=${k}&k=program&n=${encodeURIComponent(stem + ".bin")}">${esc(stem)}.bin</a> <span class="dim">program, ${size(v.program_bytes)}</span> · ` : ""}<a href="/dl/mcu?c=${k}&n=${encodeURIComponent(stem + "-full.bin")}">${esc(stem)}-full.bin</a> <span class="dim">whole flash, ${size(v.bytes)}</span></p>`; };
+    const slotBtn = (c, s) => c["fw_" + s] ? `<button class="danger" data-fw="${esc(c.chip)}" data-s="${s}">Write slot ${s.toUpperCase()}'s ${esc(c["fw_" + s])}</button>` : "";
+    const anyFw = s => chips.some(c => c["fw_" + s]);
+    $("#g").innerHTML = `<div class="card wide"><h2>All chips</h2><p class="dim small">A backup is two files per chip, named as Creality names its chip programs: <code>loader-version.bin</code> is the program in Creality's own format, <code>loader-version-full.bin</code> the whole flash with Creality's boot loader. </p>
+        <div class="note small">${drive ? "A flash drive is in: backups go to <code>nocry-backups/chips</code> on it (never over a file that holds something else), and can also be downloaded here until the restart." : "<b>No flash drive is in the printer.</b> A backup is kept in the board's memory only: download the files from this page before the board restarts, or plug a drive in and back up again."}</div>
+        <div class="row"><button class="sec" data-all="backup">Back up all</button>${["a", "b"].map(s => anyFw(s) ? `<button class="danger" data-all="${s}">Write all from slot ${s.toUpperCase()}'s firmware</button>` : "").join("")}${net ? `<button class="danger" data-all="net">Write all from the download (${esc(net)})</button>` : ""}<button class="sec" id="dl">Chip programs from the internet…</button><button class="sec" id="again">Ask again</button></div></div>` +
+      chips.map(c => `<div class="card"><h2>${esc(c.chip)} <span class="dim small">${where[c.chip] || ""}</span></h2>
+      <dl class="kv"><dt>Boot loader</dt><dd>${esc(c.loader || "does not answer")}</dd><dt>Program</dt><dd>${esc(c.app || "none")}</dd><dt>Type</dt><dd>${esc(c.kind || "-")}</dd>
+        <dt>Slot A firmware has${active === "a" ? " (active)" : ""}</dt><dd>${esc(c.fw_a || "-")}</dd><dt>Slot B firmware has${active === "b" ? " (active)" : ""}</dt><dd>${esc(c.fw_b || "-")}</dd>${net ? `<dt>Download has</dt><dd>${esc(c.fw_net || "-")}</dd>` : ""}</dl>
+      ${c.state ? `<div class="note small">${esc(c.state)}</div>` : ""}
+      <p class="dim small">${c.write === "full" ? "Its debug port is wired to the board: a whole image is written whole, boot loader included, also when the loader is gone." : "Written through its own boot loader, which stays as it is."}</p>
+      ${dl(c.chip, "Last backup")}${dl(c.chip + "-before", "As it was before the last write")}
+      <div class="row">${c.read !== "no" ? `<button class="sec" data-save="${esc(c.chip)}">Back up</button>` : ""}${slotBtn(c, "a")}${slotBtn(c, "b")}${c.fw_net ? `<button class="danger" data-net="${esc(c.chip)}">Write downloaded ${esc(c.fw_net)}</button>` : ""}<button class="danger" data-up="${esc(c.chip)}">Write a file…</button>${saved[c.chip + "-before"].bytes ? `<button class="danger" data-undo="${esc(c.chip)}">Undo the last write</button>` : ""}</div></div>`).join("");
+    $("#again").onclick = () => this.show();
+    /* a firmware of this printer from the internet: downloaded, only its chip programs kept, nothing written */
+    $("#dl").onclick = async () => {
+      let l = await get("fw-list"); if (l.rc || !rows(l.text).length) { await act("fw-refresh"); l = await get("fw-list"); }
+      const list = rows(l.text);
+      if (!list.length) return info("No firmware listed", esc(l.text.trim() || "No firmware is listed for this board's model. Fetching the list needs internet access."));
+      const f = await dialog(`<h2>Chip programs from the internet</h2><p class="dim small">The firmware is downloaded and checked, and only its chip programs are kept, until the restart. Nothing is written: no slot, no chip. Afterwards each chip, and "All chips", offer them.</p><ul class="list">${list.map((x, i) => `<li data-i="${i}"><b>${esc(x[1])} ${esc(x[2])}</b> <span class="dim small">${esc(x[3])} · ${size(x[4])}</span></li>`).join("")}</ul><div class="row" style="justify-content:flex-end"><button class="sec" data-v="">Cancel</button></div>`, (b, close) => { $("ul", b).onclick = e => { const li = e.target.closest("li[data-i]"); if (li) close(list[li.dataset.i]); }; });
+      if (f && await run("mcu-fetch", [f[0], f[2]])) { toast("Downloading; nothing is written."); this.after(); }
+    };
+    const noOff = "<b>Do not switch off meanwhile.</b>";
     $("#g").onclick = async e => {
-      const d = e.target.dataset, c = chips.find(x => x.chip === (d.save || d.fw || d.up)); if (!c) return;
-      if (d.save && await confirmBox(`Save ${c.chip}'s flash?`, c.read === "swd" ? "Reads the chip's whole flash (boot loader and program) over its debug port, twice. Nothing is written to the chip." : "Reads the chip's whole flash through its boot loader, twice: the first 56 bytes of its program are replaced for the read, then rebuilt and written back. <b>Do not switch off meanwhile.</b>", "Save")) { if (await run("mcu-backup", [c.chip + ":auto"])) this.after(); }
-      if (d.fw && await confirmBox(`Write ${c.fw} into ${c.chip}?`, `The program the active slot's firmware carries for this chip, in place of ${esc(c.app || "nothing")}. The chip's flash is saved first where it can be. <b>Do not switch off meanwhile.</b>`, "Write", true)) { if (await run("mcu-flash", [c.chip + ":firmware"])) this.after(); }
+      const d = e.target.dataset;
+      if (d.all === "backup" && await confirmBox("Back up all chips?", `Reads every chip's whole flash, twice. A chip read through its boot loader has the first 56 bytes of its program replaced for the read, then rebuilt and written back. ${noOff}`, "Back up")) { if (await run("mcu-backup", ["all:auto"])) this.after(); return; }
+      if ((d.all === "a" || d.all === "b") && await confirmBox(`Write all chips from slot ${d.all.toUpperCase()}'s firmware?`, `Every chip whose program differs from the one that firmware carries for it is written with that. Each chip's flash is saved first. ${noOff}`, "Write", true)) { if (await run("mcu-restore", [`all:firmware-${d.all}`])) this.after(); return; }
+      if (d.all === "net" && await confirmBox("Write all chips from the download?", `Every chip whose program differs from the one ${esc(net)} carries for it is written with that. Each chip's flash is saved first. ${noOff}`, "Write", true)) { if (await run("mcu-restore", ["all:net"])) this.after(); return; }
+      const c = chips.find(x => x.chip === (d.save || d.fw || d.up || d.undo || d.net)); if (!c) return;
+      if (d.net && await confirmBox(`Write ${c.fw_net} into ${c.chip}?`, `The program ${esc(net)} carries for this chip, in place of ${esc(c.app || "nothing")}. The chip's flash is saved first. ${noOff}`, "Write", true)) { if (await run("mcu-restore", [`${c.chip}:net`])) this.after(); }
+      if (d.save && await confirmBox(`Back up ${c.chip}?`, c.read === "swd" ? "Reads the chip's whole flash (boot loader and program) over its debug port, twice. Nothing is written to the chip." : `Reads the chip's whole flash through its boot loader, twice: the first 56 bytes of its program are replaced for the read, then rebuilt and written back. ${noOff}`, "Back up")) { if (await run("mcu-backup", [c.chip + ":auto"])) this.after(); }
+      if (d.fw && await confirmBox(`Write ${c["fw_" + d.s]} into ${c.chip}?`, `The program slot ${d.s.toUpperCase()}'s firmware carries for this chip, in place of ${esc(c.app || "nothing")}. The chip's flash is saved first. ${noOff}`, "Write", true)) { if (await run("mcu-restore", [`${c.chip}:firmware-${d.s}`])) this.after(); }
+      if (d.undo && await confirmBox(`Put ${c.chip} back as it was before its last write?`, `Writes back what was saved before this chip was last written. ${noOff}`, "Write", true)) { if (await run("mcu-restore", [c.chip + ":kept"])) this.after(); }
       if (d.up) {
-        const f = await dialog(`<h2>Write a file into ${esc(c.chip)}</h2><p class="dim small">Creality's file for this chip (<code>${esc(c.loader)}-…bin</code>, from a firmware's <code>usr/share/klipper/fw</code>) or an image saved here. A program for another chip or board revision is refused. The chip's flash is saved first where it can be. <b>Do not switch off meanwhile.</b></p><input type="file" id="mf" accept=".bin"><div class="row" style="justify-content:flex-end"><button class="sec" data-v="">Cancel</button><button class="danger" id="mgo">Write</button></div>`, (b, close) => { $("#mgo", b).onclick = () => close($("#mf", b).files[0] || null); });
+        const f = await dialog(`<h2>Write a file into ${esc(c.chip)}</h2><p class="dim small">A backup made here (<code>…-full.bin</code>, the whole flash, or the program) or Creality's program for this chip (<code>${esc(c.loader || c.chip + "_…")}-…bin</code>, from a firmware's <code>usr/share/klipper/fw</code>). ${c.write === "full" ? "A whole image is written whole, boot loader included; a program beside the loader that is there." : "The program part is written through the chip's loader."} A file for another chip or board revision is refused. The chip's flash is saved first where it can be. ${noOff}</p><input type="file" id="mf" accept=".bin"><div class="row" style="justify-content:flex-end"><button class="sec" data-v="">Cancel</button><button class="danger" id="mgo">Write</button></div>`, (b, close) => { $("#mgo", b).onclick = () => close($("#mf", b).files[0] || null); });
         if (!f) return;
-        const fd = new FormData(); fd.append("file", f);
+        const fd = new FormData(); fd.append("file", f, f.name);
         const x = await fetch("/api/upload-mcu?p=" + encodeURIComponent(c.chip), { method: "POST", body: fd }).then(reply);
         if (x.rc) info("Not written", esc(x.text)); else { poll(); this.after(); }
       }
     };
   },
   /* the page again once the job has ended (its saved images are then there) */
-  after() { const t = setInterval(() => { if (current !== "chips") return clearInterval(t); if (S.job.state && S.job.state !== "running") { clearInterval(t); this.show(); } }, 2000); },
+  after() { let seen = false; const t = setInterval(() => { if (current !== "chips") return clearInterval(t); if (S.job.state === "running") seen = true; else if (seen || S.job.state) { clearInterval(t); this.show(); } }, 2000); },
 };
 
 views.remote = {

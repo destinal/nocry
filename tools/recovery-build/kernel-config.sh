@@ -38,6 +38,8 @@ if [ "${2:-}" = rescue ] || [ "${2:-}" = rescue-k1 ]; then
     # the K1's panels: k1-debian's creality_lcd driver, which finds out which of them it is
     $C -d DT_NOCRY_NEBULA -d DT_NOCRY_NEBULA_RESCUE -e DT_NOCRY_K1_RESCUE
     $C -e FB_INGENIC -e FB_INGENIC_DISPLAYS_STAGE -d STAGE_NOCRY_NEBULA -e STAGE_CREALITY_LCD -d FRAMEBUFFER_CONSOLE
+    # the K1 Max's network socket: Ingenic's MAC (already in k1_defconfig) with its RTL8201F PHY
+    $C -e INGENIC_MAC -e PHYLIB -e REALTEK_PHY
   else
     $C -d DT_NOCRY_NEBULA -e DT_NOCRY_NEBULA_RESCUE
     $C -e FB_INGENIC -e FB_INGENIC_DISPLAYS_STAGE -e STAGE_NOCRY_NEBULA -d STAGE_CREALITY_LCD -d FRAMEBUFFER_CONSOLE

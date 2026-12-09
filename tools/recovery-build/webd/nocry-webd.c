@@ -369,7 +369,7 @@ static int api_get(struct buf *b, const char *what, const char *p)
 		{ "usb-fw", 0, "usb-list", "fw", 0, 32768 }, { "usb-info", 0, "usb-info", NULL, 1, 2048 },
 		{ "update", 0, "update-check", NULL, 0, 2048 }, { "update-again", 0, "update-check", "again", 0, 2048 },
 		{ "ls", 0, "ls", NULL, 1, 65536 }, { "scan", 1, "scan", NULL, 0, 16384 }, { "saved", 1, "saved", NULL, 0, 1024 },
-		{ "mcu-scan", 0, "mcu-scan", NULL, 0, 4096 }, { "mcu-saved", 0, "mcu-saved", NULL, 1, 1024 }, { "usb-chips", 0, "usb-list", "chips", 0, 32768 },
+		{ "mcu-scan", 0, "mcu-scan", NULL, 0, 4096 }, { "mcu-check", 0, "mcu-check", NULL, 0, 4096 }, { "mcu-unsaved", 0, "mcu-unsaved", NULL, 0, 256 }, { "mcu-saved", 0, "mcu-saved", NULL, 1, 1024 }, { "usb-chips", 0, "usb-list", "chips", 0, 32768 },
 	};
 	size_t i; int st; char *t;
 	for (i = 0; i < sizeof gets / sizeof gets[0]; i++) {
@@ -391,15 +391,15 @@ static int api_do(struct buf *b, const char *body, char **away_argv, int *away)
 		{ "switch", 0, "switch", NULL, 1, 0, 512 }, { "copy", 0, "copy", NULL, 1, 0, 512 }, { "reset", 0, "reset", NULL, 1, 0, 512 },
 		{ "check", 0, "check", NULL, 1, 0, 512 }, { "cancel", 0, "cancel", NULL, 0, 0, 256 }, { "restart", 0, "restart", NULL, 0, 1, 0 },
 		{ "wifi-save", 0, "wifi-save", NULL, 0, 0, 512 }, { "rm", 0, "rm", NULL, 1, 0, 512 },
-		{ "fw-refresh", 0, "fw-list", "refresh", 0, 0, 512 }, { "fw-fetch", 0, "fw-fetch", NULL, 3, 0, 512 },
-		{ "fw-check-usb", 0, "fw-check-usb", NULL, 2, 0, 512 }, { "fw-install", 0, "fw-install", NULL, 0, 0, 512 }, { "fw-discard", 0, "fw-discard", NULL, 0, 0, 256 },
+		{ "fw-refresh", 0, "fw-list", "refresh", 0, 0, 512 }, { "fw-fetch", 0, "fw-fetch", NULL, 3, 0, 512 }, { "mcu-fetch", 0, "mcu-fetch", NULL, 2, 0, 512 },
+		{ "fw-check-usb", 0, "fw-check-usb", NULL, 2, 0, 512 }, { "fw-install", 0, "fw-install", NULL, 1, 0, 512 }, { "fw-discard", 0, "fw-discard", NULL, 0, 0, 256 },
 		{ "usb-eject", 0, "usb-eject", NULL, 0, 0, 512 }, { "usb-format", 0, "usb-format", NULL, 1, 0, 1024 },
-		{ "usb-backup", 0, "usb-backup", NULL, 1, 0, 512 }, { "usb-restore", 0, "usb-restore", NULL, 1, 0, 1024 },
+		{ "usb-backup", 0, "usb-backup", NULL, 1, 0, 512 }, { "usb-restore", 0, "usb-restore", NULL, 2, 0, 1024 },
 		{ "loader", 0, "loader", NULL, 1, 0, 4096 }, { "logo", 0, "logo", NULL, 1, 0, 4096 },
 		{ "update-rescue", 0, "update-rescue", NULL, 0, 0, 512 }, { "update-loader", 0, "update-loader", NULL, 0, 0, 512 },
 		{ "wifi-join", 1, "join", NULL, 7, 1, 0 }, { "wifi-ap", 1, "ap", NULL, 0, 1, 0 }, { "wifi-off", 1, "off", NULL, 0, 1, 0 }, { "wifi-wps", 1, "wps", NULL, 0, 1, 0 },
 		{ "remote-set", 3, "set", NULL, 3, 0, 1024 },
-		{ "mcu-backup", 0, "mcu-backup", NULL, 1, 0, 512 }, { "mcu-flash", 0, "mcu-flash", NULL, 1, 0, 512 },
+		{ "mcu-backup", 0, "mcu-backup", NULL, 1, 0, 512 }, { "mcu-restore", 0, "mcu-restore", NULL, 1, 0, 512 },
 	};
 	static char verb[40], arg[7][300]; static char *argv[12];
 	size_t i; int n = 0, k, last = 0, st; char key[4], *t;
@@ -619,19 +619,24 @@ static void serve(int s)
 			for (i = 0; name[i] && i < sizeof safe - 1; i++) safe[i] = (isalnum((unsigned char)name[i]) || strchr("._-", name[i])) ? name[i] : '_';
 			safe[i] = 0;
 			snprintf(dest, sizeof dest, "%.8s:upload:%s%s", path, safe[0] ? safe : "program.bin", nb && !strcmp(nb, "nobackup") ? ":nobackup" : "");
-			out = feed(doer, "mcu-flash", dest, data, len, &st);
+			out = feed(doer, "mcu-restore", dest, data, len, &st);
 			puts_(&b, st == 0 ? "rc=0\n" : "rc=1\n");
 			if (st) puts_(&b, out && *out ? out : "The write could not be started.");
 			free(out);
 		}
 		reply_as(s, "text/plain; charset=utf-8", &b);
 	} else if (is(req, "GET /dl/mcu")) {
-		/* the image of a chip saved last (c=mcu0, or mcu0-before: as it was before the last write) */
-		char fn[64]; size_t i;
+		/* what was saved of a chip last (c=mcu0, or mcu0-before: as it was before the last write):
+		 * its whole flash, or with k=program its program as Creality's files hold it. n = the
+		 * file name to give it (<loader ID>-<version>[-full].bin) */
+		char fn[96], kind[12] = "", name[80] = "", arg[48]; size_t i;
 		if (!form(query, "c", path, sizeof path)) { redirect(s, "/"); free(b.p); return; }
+		form(query, "k", kind, sizeof kind); form(query, "n", name, sizeof name);
 		for (i = 0; path[i]; i++) if (!isalnum((unsigned char)path[i]) && path[i] != '-') path[i] = '_';
-		snprintf(fn, sizeof fn, "nocry-%.20s.bin", path);
-		stream(s, fn, "application/octet-stream", doer, "mcu-get", path);
+		for (i = 0; name[i]; i++) if (!isalnum((unsigned char)name[i]) && !strchr("._-", name[i])) name[i] = '_';
+		if (name[0]) snprintf(fn, sizeof fn, "%.80s", name); else snprintf(fn, sizeof fn, "nocry-%.20s.bin", path);
+		snprintf(arg, sizeof arg, "%.20s%s", path, !strcmp(kind, "program") ? ":program" : "");
+		stream(s, fn, "application/octet-stream", doer, "mcu-get", arg);
 	} else if (is(req, "GET /dl/logs")) {
 		stream(s, "nocry-board-logs.tar.gz", "application/gzip", doer, "bundle", "logs");
 	} else if (is(req, "GET /dl/config")) {

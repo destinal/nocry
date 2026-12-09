@@ -164,16 +164,17 @@ impl<'a> Sq<'a> {
         self.meta(self.inode_table + block, off, len)
     }
 
-    /// Directory inode at (block, off): (inode block, inode offset) of the entry `name`.
-    fn lookup(&self, block: u64, off: usize, name: &[u8]) -> Option<(u64, usize)> {
+    /// The entries of the directory inode at (block, off): (name, inode block, inode offset, is a directory).
+    fn entries(&self, block: u64, off: usize) -> Option<Vec<(Vec<u8>, u64, usize, bool)>> {
         let h = self.inode(block, off, 40)?;
         let (start, size, doff) = match u16le(&h, 0)? {
             1 => (u32le(&h, 16)? as u64, u16le(&h, 24)? as usize, u16le(&h, 26)? as usize),
             8 => (u32le(&h, 24)? as u64, u32le(&h, 20)? as usize, u16le(&h, 34)? as usize),
             _ => return None,
         };
+        let mut out = Vec::new();
         if size < 3 {
-            return None;
+            return Some(out);
         }
         let d = self.meta(self.dir_table + start, doff, size - 3)?;
         let mut p = 0;
@@ -183,15 +184,19 @@ impl<'a> Sq<'a> {
             p += 12;
             for _ in 0..count {
                 let ioff = u16le(&d, p)? as usize;
+                let kind = u16le(&d, p + 4)?;
                 let nlen = u16le(&d, p + 6)? as usize + 1;
                 let n = d.get(p + 8..p + 8 + nlen)?;
-                if n == name {
-                    return Some((iblock, ioff));
-                }
+                out.push((n.to_vec(), iblock, ioff, kind == 1));
                 p += 8 + nlen;
             }
         }
-        None
+        Some(out)
+    }
+
+    /// Directory inode at (block, off): (inode block, inode offset) of the entry `name`.
+    fn lookup(&self, block: u64, off: usize, name: &[u8]) -> Option<(u64, usize)> {
+        self.entries(block, off)?.into_iter().find(|e| e.0 == name).map(|e| (e.1, e.2))
     }
 
     fn data_block(&self, pos: u64, word: u32) -> Option<Vec<u8>> {
@@ -247,8 +252,7 @@ pub fn read_file(img: &[u8], path: &str, max: usize) -> Option<Vec<u8>> {
     read_file_from(&img, path, max)
 }
 
-/// As [`read_file`], from any [`Source`].
-pub fn read_file_from(img: &dyn Source, path: &str, max: usize) -> Option<Vec<u8>> {
+fn open(img: &dyn Source) -> Option<(Sq<'_>, u64, usize)> {
     let sb = img.get(0, 96)?;
     let comp = u16le(&sb, 20)?;
     if &sb[..4] != b"hsqs" || !(comp == COMP_GZIP || comp == COMP_LZO || comp == COMP_ZSTD) || u16le(&sb, 28)? != 4 {
@@ -266,11 +270,25 @@ pub fn read_file_from(img: &dyn Source, path: &str, max: usize) -> Option<Vec<u8
         return None;
     }
     let root = u64le(&sb, 32)?;
-    let (mut block, mut off) = (root >> 16, (root & 0xffff) as usize);
+    Some((sq, root >> 16, (root & 0xffff) as usize))
+}
+
+/// As [`read_file`], from any [`Source`].
+pub fn read_file_from(img: &dyn Source, path: &str, max: usize) -> Option<Vec<u8>> {
+    let (sq, mut block, mut off) = open(img)?;
     for part in path.split('/').filter(|p| !p.is_empty()) {
         (block, off) = sq.lookup(block, off, part.as_bytes())?;
     }
     sq.file(block, off, max)
+}
+
+/// The names in a directory: (name, is a directory). None if there is no such directory.
+pub fn list_dir(img: &dyn Source, path: &str) -> Option<Vec<(String, bool)>> {
+    let (sq, mut block, mut off) = open(img)?;
+    for part in path.split('/').filter(|p| !p.is_empty()) {
+        (block, off) = sq.lookup(block, off, part.as_bytes())?;
+    }
+    Some(sq.entries(block, off)?.into_iter().map(|e| (String::from_utf8_lossy(&e.0).into_owned(), e.3)).collect())
 }
 
 #[cfg(test)]

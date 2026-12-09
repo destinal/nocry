@@ -178,6 +178,34 @@ char *nocry_rescue_json(int action, const char *image);
  * Errors: {"ok":false,"cancelled":bool,"error":"..."} */
 char *nocry_board_json(const char *verb, const char *arg, const char *file);
 
+/* The printer's controller chips: mcu0 (mainboard), noz0 (tool head), bed0 (bed); as `nocry mcu ...`.
+ * A chip has two kinds of file: its program as Creality ships it (<loader ID>-<version>.bin) and a
+ * whole image of its flash, Creality's boot loader included (<loader ID>-<version>-full.bin).
+ * flags: bit 0 = write (without it "restore" and "firmware" only say what they would do),
+ *        bit 1 = do not save a chip's flash before writing it.
+ * verb:
+ * "scan":     {"ok":true,"active":"a|b","chips":[{"chip","loader","app","kind","read":"swd|loader|no",
+ *             "write":"full|program","state","fw_a","fw_b"}]}   fw_a/fw_b: the program version each
+ *             slot's firmware carries for the chip. "loader" is empty for a chip that only answers
+ *             on its debug port.
+ * "backup":   chip (a name, or "all"/NULL) into the folder `path`, two files each, never over a file
+ *             that holds something else. {"ok":true,"saved":[{"chip","loader","app","method","full",
+ *             "program","unchanged":bool}]}
+ * "files":    what `path` offers, no board needed: a file, a folder of backups, or a Creality firmware
+ *             file (.img, .ingenic, unpacked). {"ok":true,"files":[{"model","loader","app",
+ *             "kind":"full|program","bytes","name","origin"}]}
+ * "restore":  chip (or "all") from `path` as for "files"; option = the printer's model folder inside
+ *             a firmware (NULL: from the board's record). A whole image is preferred; a chip that
+ *             holds no loader gets Creality's loader from a whole image in the same folder.
+ * "firmware": chip (or "all") from the firmware of a slot on the board: option "a", "b" or NULL (active).
+ *             Both: {"ok":true,"executed":bool,"items":[{"chip","have","app","origin","whole":bool,
+ *             "note","result","saved","failed":bool}]}   note: why nothing is written for that chip;
+ *             result: what was done, or the error (failed); saved: the file with the chip's flash
+ *             as it was (in save_dir). After a failure the remaining chips are left alone.
+ * "undo":     put back what the board saved before the last write of `chip`. {"ok":true,"message"}
+ * Errors: {"ok":false,"cancelled":bool,"error":"..."} */
+char *nocry_mcu_json(const char *verb, const char *chip, const char *path, const char *option, const char *save_dir, int flags);
+
 /* Ask the running operation to stop at its next safe point (callable from any thread). */
 void nocry_cancel(void);
 

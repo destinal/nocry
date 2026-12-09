@@ -834,6 +834,145 @@ pub unsafe extern "C" fn nocry_board_json(verb: *const c_char, arg: *const c_cha
     })
 }
 
+/// The printer's controller chips (see nocry.h). `flags`: bit 0 = write (else a dry run),
+/// bit 1 = do not save a chip's flash before writing it.
+/// # Safety
+/// Pointers must be NULL or valid NUL-terminated strings.
+#[no_mangle]
+pub unsafe extern "C" fn nocry_mcu_json(verb: *const c_char, chip: *const c_char, path: *const c_char, option: *const c_char, save_dir: *const c_char, flags: c_int) -> *mut c_char {
+    let (verb, chip, option) = (text(verb), text(chip), text(option));
+    let (path, save_dir) = (opt_path(path), opt_path(save_dir));
+    let (execute, save_first) = (flags & 1 != 0, flags & 2 == 0);
+    events::reset_cancel();
+    let r = std::panic::catch_unwind(|| -> anyhow::Result<String> {
+        use anyhow::Context;
+        use nocry_core::mcu;
+        let chip_json = |c: &session::McuChip| {
+            format!(
+                "{{\"chip\":\"{}\",\"loader\":\"{}\",\"app\":\"{}\",\"kind\":\"{}\",\"read\":\"{}\",\"write\":\"{}\",\"state\":\"{}\",\"fw_a\":\"{}\",\"fw_b\":\"{}\"}}",
+                esc(&c.chip), esc(&c.loader), esc(&c.app), esc(&c.kind), esc(&c.read), esc(&c.write), esc(&c.state), esc(&c.fw_a), esc(&c.fw_b)
+            )
+        };
+        // what the board saved before a write comes to this computer, whatever the write did
+        let before = |c: &str| -> String {
+            let Some(dir) = &save_dir else { return String::new() };
+            if !save_first {
+                return String::new();
+            }
+            match session::mcu_saved_before(c) {
+                Ok(Some(img)) => session::mcu_keep(dir, c, &img, "-before").map(|k| k.full.display().to_string()).unwrap_or_default(),
+                _ => String::new(),
+            }
+        };
+        let item = |c: &session::McuChip, app: &str, origin: &str, whole: bool, note: &str, result: &str, saved: &str, failed: bool| {
+            format!(
+                "{{\"chip\":\"{}\",\"have\":\"{}\",\"app\":\"{}\",\"origin\":\"{}\",\"whole\":{},\"note\":\"{}\",\"result\":\"{}\",\"saved\":\"{}\",\"failed\":{}}}",
+                esc(&c.chip), esc(&c.app), esc(app), esc(origin), whole, esc(note), esc(result), esc(saved), failed
+            )
+        };
+        Ok(match verb.as_str() {
+            "scan" => {
+                let (chips, active) = session::mcu_scan()?;
+                format!("{{\"ok\":true,\"active\":\"{}\",\"chips\":[{}]}}", esc(&active), chips.iter().map(chip_json).collect::<Vec<_>>().join(","))
+            }
+            "backup" => {
+                let dir = path.context("no folder given")?;
+                let chips = if chip.is_empty() || chip == "all" { Vec::new() } else { vec![chip.clone()] };
+                let kept: Vec<String> = session::mcu_backup_to(&chips, &dir)?
+                    .iter()
+                    .map(|k| {
+                        format!(
+                            "{{\"chip\":\"{}\",\"loader\":\"{}\",\"app\":\"{}\",\"method\":\"{}\",\"full\":\"{}\",\"program\":\"{}\",\"unchanged\":{}}}",
+                            esc(&k.chip), esc(&k.loader), esc(&k.app), esc(&k.method), esc(&k.full.display().to_string()),
+                            esc(&k.program.as_ref().map(|p| p.display().to_string()).unwrap_or_default()), k.unchanged
+                        )
+                    })
+                    .collect();
+                format!("{{\"ok\":true,\"saved\":[{}]}}", kept.join(","))
+            }
+            "files" => {
+                let files: Vec<String> = mcu::files_at(&path.context("no path given")?)?
+                    .iter()
+                    .map(|f| {
+                        format!(
+                            "{{\"model\":\"{}\",\"loader\":\"{}\",\"app\":\"{}\",\"kind\":\"{}\",\"bytes\":{},\"name\":\"{}\",\"origin\":\"{}\"}}",
+                            esc(&f.model), esc(&f.loader), esc(&f.app), if f.kind == mcu::Kind::Full { "full" } else { "program" }, f.data.len(), esc(&f.name), esc(&f.origin)
+                        )
+                    })
+                    .collect();
+                format!("{{\"ok\":true,\"files\":[{}]}}", files.join(","))
+            }
+            "restore" => {
+                let (chips, _) = session::mcu_scan()?;
+                let which = if chip.is_empty() { "all" } else { chip.as_str() };
+                let plan = session::mcu_plan(&chips, which, &path.context("no path given")?, if option.is_empty() { None } else { Some(option.as_str()) })?;
+                let mut items = Vec::new();
+                let mut stop = false;
+                for p in &plan {
+                    let Some(f) = &p.file else {
+                        items.push(item(&p.chip, "", "", false, &p.note, "", "", false));
+                        continue;
+                    };
+                    let whole = f.kind == mcu::Kind::Full && p.chip.write == "full";
+                    if !execute || stop {
+                        items.push(item(&p.chip, &f.app, &f.origin, whole, "", "", "", false));
+                        continue;
+                    }
+                    let r = session::mcu_restore(&p.chip.chip, session::McuSource::File { name: &f.name, data: &f.data }, save_first);
+                    let saved = before(&p.chip.chip);
+                    match r {
+                        Ok(m) => items.push(item(&p.chip, &f.app, &f.origin, whole, "", &m, &saved, false)),
+                        Err(e) => {
+                            items.push(item(&p.chip, &f.app, &f.origin, whole, "", &format!("{e:#}"), &saved, true));
+                            stop = true; // the rest is left alone after a failure
+                        }
+                    }
+                }
+                format!("{{\"ok\":true,\"executed\":{execute},\"items\":[{}]}}", items.join(","))
+            }
+            "firmware" => {
+                let (chips, active) = session::mcu_scan()?;
+                let slot = match option.as_str() {
+                    "a" | "b" => option.chars().next().unwrap(),
+                    _ => active.chars().next().unwrap_or('a'),
+                };
+                let all = chip.is_empty() || chip == "all";
+                let mut items = Vec::new();
+                let mut stop = false;
+                for c in chips.iter().filter(|c| all || c.chip == chip) {
+                    let v = if slot == 'a' { &c.fw_a } else { &c.fw_b };
+                    let origin = format!("slot {}", slot.to_ascii_uppercase());
+                    if v.is_empty() {
+                        items.push(item(c, "", &origin, false, "that slot's firmware has no program for this chip", "", "", false));
+                    } else if all && *v == c.app {
+                        items.push(item(c, v, &origin, false, "holds this version already", "", "", false));
+                    } else if !execute || stop {
+                        items.push(item(c, v, &origin, false, "", "", "", false));
+                    } else {
+                        let r = session::mcu_restore(&c.chip, session::McuSource::Firmware(Some(slot)), save_first);
+                        let saved = before(&c.chip);
+                        match r {
+                            Ok(m) => items.push(item(c, v, &origin, false, "", &m, &saved, false)),
+                            Err(e) => {
+                                items.push(item(c, v, &origin, false, "", &format!("{e:#}"), &saved, true));
+                                stop = true;
+                            }
+                        }
+                    }
+                }
+                format!("{{\"ok\":true,\"executed\":{execute},\"items\":[{}]}}", items.join(","))
+            }
+            "undo" => format!("{{\"ok\":true,\"message\":\"{}\"}}", esc(&session::mcu_restore(&chip, session::McuSource::Kept, false)?)),
+            _ => anyhow::bail!("unknown action"),
+        })
+    });
+    out(match r {
+        Ok(Ok(j)) => j,
+        Ok(Err(e)) => fail_json(&e),
+        Err(_) => "{\"ok\":false,\"error\":\"internal error\"}".into(),
+    })
+}
+
 /// Ask the running operation to stop at its next safe point.
 #[no_mangle]
 pub extern "C" fn nocry_cancel() {

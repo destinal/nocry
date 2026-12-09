@@ -55,7 +55,10 @@ start() {
     mkdir -p /run /var/run/wpa_supplicant
     # the kept settings first: which way up everything is drawn
     nocry-rescue-do cal-get > /run/nocry-touch.cal 2>/dev/null || rm -f /run/nocry-touch.cal
-    NOCRY_TURN=$(sed -n 's/^turn //p' /run/nocry-touch.cal 2>/dev/null | head -1); export NOCRY_TURN=${NOCRY_TURN:-0}
+    NOCRY_TURN=$(sed -n 's/^turn //p' /run/nocry-touch.cal 2>/dev/null | head -1); 
+    # nothing kept: a panel higher than wide (the K1's) starts turned as Creality's interface sits on it (nocry-ui does the same)
+    [ -n "$NOCRY_TURN" ] || case "$(cat /sys/class/graphics/fb0/virtual_size 2>/dev/null)" in 480,800*) NOCRY_TURN=270 ;; esac
+    export NOCRY_TURN=${NOCRY_TURN:-0}
     # USB: a computer on the Micro-USB socket, or a flash drive in an A socket (nocry-usb)
     setsid nocry-usb daemon >/dev/null 2>&1 </dev/null &
     # one copy of the rescue system good and the other gone (a slot was rewritten whole): put it back
@@ -67,6 +70,20 @@ start() {
     # the web pages, on whatever network the board is on (in a session of their own)
     setsid nocry-webd >/dev/null 2>/dev/console </dev/null &
     nocry-wifi auto >/dev/null 2>&1 &
+    # a network cable (K1 Max): an address by DHCP whenever the link is up, beside whatever Wi-Fi does.
+    # nocry-wifi stops every udhcpc when it changes the Wi-Fi, so this one is looked after here.
+    [ -d /sys/class/net/eth0 ] && ( ip link set eth0 up 2>/dev/null
+      while :; do
+          if [ "$(cat /sys/class/net/eth0/carrier 2>/dev/null)" = 1 ]; then
+              p=$(cat /run/nocry-eth.pid 2>/dev/null)      # an empty pid must not pass: `kill -0 ""` succeeds in busybox
+              { [ -n "$p" ] && kill -0 "$p" 2>/dev/null; } || udhcpc -i eth0 -b -S -p /run/nocry-eth.pid >/dev/null 2>&1
+              a=$(ip -4 -o addr show dev eth0 2>/dev/null | sed -n 's/.* inet \([0-9.]*\).*/\1/p' | head -1)
+          else
+              a=; ip -4 addr flush dev eth0 2>/dev/null
+          fi
+          [ "address=$a" = "$(cat /run/nocry-eth.state 2>/dev/null)" ] || echo "address=$a" > /run/nocry-eth.state
+          sleep 3
+      done ) >/dev/null 2>&1 &
     # The touch interface. Without the program (or a screen it can use) the plain text screen
     # stays, kept in step with the network and the pairing code.
     ( while [ -x /usr/sbin/nocry-ui ]; do

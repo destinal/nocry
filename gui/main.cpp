@@ -34,6 +34,7 @@
 #include <QLabel>
 #include <QLocale>
 #include <QMainWindow>
+#include <QMenu>
 #include <QPlainTextEdit>
 #include <QProcess>
 #include <QGridLayout>
@@ -251,9 +252,12 @@ public:
         rescueButton->setToolTip(tr("Show, install or remove the rescue image stored on the board (started by nocryboot when the screen is held at power-on)"));
         boardToolsButton = new QPushButton(tr("Board tools…"));
         boardToolsButton->setToolTip(tr("eMMC health, fsck, logs, printer configuration and the files in userdata, through the recovery or rescue system"));
+        chipsButton = new QPushButton(tr("Controller chips…"));
+        chipsButton->setToolTip(tr("The printer's mainboard, tool head and bed microcontrollers: back up their flash, restore it from backups, Creality firmware files or the firmware on the board"));
         auto *brow = new QHBoxLayout;
         brow->addWidget(rescueButton);
         brow->addWidget(boardToolsButton);
+        brow->addWidget(chipsButton);
         brow->addStretch(1);
         av->addLayout(brow);
         tabs->addTab(adv, tr("Advanced"));
@@ -267,6 +271,7 @@ public:
         connect(pictureButton, &QPushButton::clicked, this, [this] { startPicture(-1); });
         connect(rescueButton, &QPushButton::clicked, this, [this] { startRescue(0, {}); });
         connect(boardToolsButton, &QPushButton::clicked, this, [this] { chooseBoardTools(); });
+        connect(chipsButton, &QPushButton::clicked, this, [this] { chooseChips(); });
 
         // --- Activity log
         log = new QPlainTextEdit;
@@ -477,6 +482,7 @@ public:
                 log->appendPlainText(msg);
                 if (!quiet)
                     QMessageBox::information(this, tr("Installation complete"), msg);
+                offerChips(tr("Restore the controller chips' programs from this firmware too?"), os, tr("the firmware just installed (%1)").arg(QFileInfo(os).fileName()));
             } else if (execute) {
                 infoStale = true;
                 QString msg = tr("%1 installed and verified.\n\nUnplug the board and power it on. The first boot can take a few minutes.").arg(fw);
@@ -485,6 +491,7 @@ public:
                 log->appendPlainText(msg);
                 if (!quiet)
                     QMessageBox::information(this, tr("Installation complete"), msg);
+                offerChips(tr("Restore the controller chips' programs from this firmware too?"), os, tr("the firmware just installed (%1)").arg(QFileInfo(os).fileName()));
             } else if (confirmInstall(o, fw, keepData)) {
                 startInstall(os, keepData, true);
                 return;
@@ -605,6 +612,9 @@ public:
                 log->appendPlainText(msg);
                 if (!quiet)
                     QMessageBox::information(this, tr("Restore backup"), msg);
+                // chip backups kept beside the storage backup, if any; else the dialog offers the other places
+                offerChips(tr("Restore the controller chips from their backups too?"), QFileInfo(image).absolutePath(),
+                           tr("the folder this backup came from (%1)").arg(QDir::toNativeSeparators(QFileInfo(image).absolutePath())));
             }
             if (onIdle)
                 onIdle();
@@ -898,7 +908,7 @@ public:
                     QString msg = tr("Rescue image installed and verified (%1 of 2 copies).").arg(n);
                     if (n < 2)
                         msg += tr("\n\nOne slot has no room for a copy: its firmware image extends into the last 50 MiB of the rootfs partition.");
-                    msg += tr("\n\nTo start it, hold a finger on the screen while switching the board on (K1 family: touch the screen while the boot logo shows).");
+                    msg += tr("\n\nTo start it, hold a finger on the screen while switching the board on (K1 family: tap the screen while the boot logo shows).");
                     msg += o.value("loader_old").toBool()
                         ? tr("\n\nThe boot loader on this board is too old to start the rescue image (Nebula Pad family: older than nocryboot 0.4; K1 family: older than 0.6). "
                              "Update it: Advanced > Boot loader… > Update nocryboot…")
@@ -951,7 +961,7 @@ public:
         d.setWindowTitle(tr("Rescue System"));
         auto *v = new QVBoxLayout(&d);
         auto *intro = new QLabel(tr("The rescue image is a recovery system stored on the board itself. It is started by holding a finger on the screen at power-on "
-                                    "(Nebula Pad family, nocryboot 0.4 or later as the boot loader) or by touching the screen while the boot logo shows (K1 family, nocryboot 0.6 or later). "
+                                    "(Nebula Pad family, nocryboot 0.4 or later as the boot loader) or by tapping the screen while the boot logo shows (K1 family, nocryboot 0.6 or later; 0.7 takes taps reliably). "
                                     "The board can then be repaired from its touchscreen or over the network, without USB."));
         intro->setWordWrap(true);
         intro->setMinimumWidth(560);
@@ -995,7 +1005,7 @@ public:
         });
         connect(rem, &QPushButton::clicked, &d, [&] {
             QMessageBox box(QMessageBox::Warning, tr("Rescue system"), tr("Remove the rescue image from this board?"), QMessageBox::Cancel, &d);
-            box.setInformativeText(tr("Both copies of the rescue image, in the last 50 MiB of the rootfs partitions, are erased. Holding a finger on the screen at power-on "
+            box.setInformativeText(tr("Both copies of the rescue image, in the last 50 MiB of the rootfs partitions, are erased. Touching the screen at power-on "
                                       "then no longer starts the rescue system.\n\nFirmware, rootfs_data, userdata and the identity record are not modified."));
             auto *go = box.addButton(tr("Remove"), QMessageBox::DestructiveRole);
             box.setDefaultButton(QMessageBox::Cancel);
@@ -1024,6 +1034,356 @@ public:
     // What the board does for its own repair (recovery or rescue system): eMMC health, fsck, the log and
     // configuration bundles, the files in userdata. The short actions run while the dialog stays open;
     // fsck closes it and runs like every other operation, with progress and Cancel.
+    // The printer's controller chips: what they hold, backups (two files each), restore from
+    // backups, Creality firmware files or the firmware on the board.
+    // After a firmware install or a backup restore: the controller chips as well? Yes opens the
+    // Controller Chips dialog and plans a restore of all chips from the same place (the firmware
+    // file; the backup's folder). What it finds is shown before anything is written; if there is
+    // nothing for the chips there, the dialog stays open with the other sources.
+    void offerChips(const QString &question, const QString &path, const QString &label)
+    {
+        if (quiet || busy || noDevice())
+            return;
+        QMessageBox box(QMessageBox::Question, tr("Controller chips"), question, QMessageBox::NoButton, this);
+        box.setInformativeText(tr("The printer's mainboard, tool head and bed microcontrollers have programs of their own. They can be restored now from %1. "
+                                  "For that the board must be in the printer and the printer switched on. You are shown what would be written, and asked, before any chip is touched.").arg(label));
+        auto *yes = box.addButton(tr("Yes, look at the chips"), QMessageBox::AcceptRole);
+        box.addButton(tr("No"), QMessageBox::RejectRole);
+        box.exec();
+        if (box.clickedButton() == yes)
+            chooseChips(path, label);
+    }
+
+    void chooseChips(const QString &autoPath = QString(), const QString &autoLabel = QString())
+    {
+        if (busy)
+            return;
+        struct ChipsDialog : QDialog {
+            using QDialog::QDialog;
+            bool working = false;      // an action is under way: stay open until it ends
+            void reject() override
+            {
+                if (!working)
+                    QDialog::reject();
+            }
+        };
+        ChipsDialog d(this);
+        d.setWindowTitle(tr("Controller Chips"));
+        const QString docs = QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation);
+        QSettings settings;
+        QString folder = settings.value("chips/folder", QDir(docs).filePath(QStringLiteral("nocry chip backups"))).toString();
+        auto *v = new QVBoxLayout(&d);
+        auto *intro = new QLabel(tr("The microcontrollers Klipper talks to: mcu0 on the mainboard, noz0 on the tool head, bed0 under the bed. "
+                                    "The board must be in the printer and the printer switched on. Each chip is restarted when it is asked."));
+        intro->setWordWrap(true);
+        intro->setMinimumWidth(720);
+        v->addWidget(intro);
+        auto *panel = new QWidget;      // disabled as a whole while an action runs
+        auto *pv = new QVBoxLayout(panel);
+        pv->setContentsMargins(0, 0, 0, 0);
+        v->addWidget(panel, 1);
+
+        auto *table = new QTableWidget(0, 6);
+        table->setHorizontalHeaderLabels({tr("Chip"), tr("Boot loader"), tr("Program"), tr("Slot A firmware has"), tr("Slot B firmware has"), tr("Type")});
+        table->setSelectionBehavior(QAbstractItemView::SelectRows);
+        table->setSelectionMode(QAbstractItemView::SingleSelection);
+        table->setEditTriggers(QAbstractItemView::NoEditTriggers);
+        table->verticalHeader()->hide();
+        table->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
+        table->horizontalHeader()->setStretchLastSection(true);
+        table->setMinimumHeight(140);
+        pv->addWidget(table, 1);
+
+        auto *srow = new QHBoxLayout;
+        auto *scope = new QComboBox;
+        srow->addWidget(new QLabel(tr("Work on:")));
+        srow->addWidget(scope);
+        auto *rescan = new QPushButton(tr("Ask the chips again"));
+        srow->addWidget(rescan);
+        srow->addStretch(1);
+        pv->addLayout(srow);
+
+        auto *bbox = new QGroupBox(tr("Back up"));
+        auto *bv = new QVBoxLayout(bbox);
+        auto *bnote = new QLabel(tr("Two files per chip, named as Creality names its chip programs: <i>loader-version</i>.bin is the program in Creality's own format, "
+                                    "<i>loader-version</i>-full.bin the chip's whole flash with Creality's boot loader. Files that are there are never written over. The chips are left as they were."));
+        bnote->setWordWrap(true);
+        bv->addWidget(bnote);
+        auto *brow2 = new QHBoxLayout;
+        auto *where = new QLabel;
+        where->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        auto *pick = new QPushButton(tr("Folder…")), *backup = new QPushButton(tr("Back up"));
+        brow2->addWidget(where, 1);
+        brow2->addWidget(pick);
+        brow2->addWidget(backup);
+        bv->addLayout(brow2);
+        pv->addWidget(bbox);
+
+        auto *rbox = new QGroupBox(tr("Restore"));
+        auto *rv = new QVBoxLayout(rbox);
+        auto *rnote = new QLabel(tr("A whole image is preferred where there is one. mcu0 of a K1 mainboard takes it whole, boot loader included, over its debug port, also when its loader is gone. "
+                                    "Every other chip gets the program through its own loader, which stays as it is."));
+        rnote->setWordWrap(true);
+        rv->addWidget(rnote);
+        auto *rrow = new QHBoxLayout;
+        auto *fromFolder = new QPushButton(tr("From a backup folder…")), *fromFile = new QPushButton(tr("From a file…")), *fromFw = new QPushButton(tr("From a Creality firmware file…"));
+        auto *fromSlot = new QPushButton(tr("From the firmware on the board")), *undo = new QPushButton(tr("Undo the last write"));
+        auto *slotMenu = new QMenu(fromSlot);
+        QAction *slotA = slotMenu->addAction(tr("Slot A")), *slotB = slotMenu->addAction(tr("Slot B"));
+        fromSlot->setMenu(slotMenu);
+        for (QPushButton *b : {fromFolder, fromFile, fromFw, fromSlot, undo})
+            rrow->addWidget(b);
+        rrow->addStretch(1);
+        rv->addLayout(rrow);
+        auto *saveFirst = new QCheckBox(tr("Save each chip's flash to the backup folder before writing it"));
+        saveFirst->setChecked(true);
+        rv->addWidget(saveFirst);
+        pv->addWidget(rbox);
+
+        auto *status = new QLabel;
+        status->setWordWrap(true);
+        status->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        v->addWidget(status);
+        auto *bb = new QDialogButtonBox(QDialogButtonBox::Close);
+        v->addWidget(bb);
+        connect(bb, &QDialogButtonBox::rejected, &d, &QDialog::reject);
+
+        QJsonArray chips;
+        QString pendingAuto = autoPath;     // a restore of all chips to plan once they have answered
+        std::function<void()> autoRestore;
+        auto run = [&](const QString &what, std::function<QJsonObject()> job, std::function<void(const QJsonObject &)> done) {
+            d.working = true;
+            setBusy(true);
+            panel->setEnabled(false);
+            bb->setEnabled(false);
+            status->setText(what + QStringLiteral("…"));
+            auto *w = new QFutureWatcher<QJsonObject>(&d);
+            connect(w, &QFutureWatcher<QJsonObject>::finished, &d, [&, w, what, done] {
+                const QJsonObject o = w->result();
+                w->deleteLater();
+                d.working = false;
+                setBusy(false);
+                pollState();
+                panel->setEnabled(true);
+                bb->setEnabled(true);
+                if (o.value("ok").toBool()) {
+                    status->clear();
+                    done(o);
+                } else {
+                    log->appendPlainText(tr("%1 failed: %2").arg(what, o.value("error").toString()));
+                    status->setText(tr("<b>%1 failed.</b> %2").arg(what.toHtmlEscaped(), o.value("error").toString().toHtmlEscaped()));
+                }
+            });
+            w->setFuture(QtConcurrent::run(job));
+        };
+        auto placeName = [](const QString &c) {
+            return c == QLatin1String("mcu0") ? tr("mcu0 (mainboard)") : c == QLatin1String("bed0") ? tr("bed0 (bed)") : c.startsWith(QLatin1String("noz")) ? tr("%1 (tool head)").arg(c) : c;
+        };
+        auto enable = [&] {
+            const bool any = !chips.isEmpty();
+            for (QWidget *w : std::initializer_list<QWidget *>{backup, fromFolder, fromFile, fromFw, fromSlot})
+                w->setEnabled(any);
+            undo->setEnabled(any && scope->currentData().toString() != QLatin1String("all"));
+            where->setText(QDir::toNativeSeparators(folder));
+        };
+        std::function<void()> scan = [&] {
+            run(tr("Asking the chips"), [] { return takeJson(nocry_mcu_json("scan", nullptr, nullptr, nullptr, nullptr, 0)); }, [&](const QJsonObject &o) {
+                chips = o.value("chips").toArray();
+                const QString active = o.value("active").toString();
+                table->setHorizontalHeaderLabels({tr("Chip"), tr("Boot loader"), tr("Program"), active == "a" ? tr("Slot A firmware has (active)") : tr("Slot A firmware has"),
+                                                  active == "b" ? tr("Slot B firmware has (active)") : tr("Slot B firmware has"), tr("Type")});
+                table->setRowCount(0);
+                const QString keep = scope->currentData().toString();
+                scope->clear();
+                scope->addItem(tr("All chips"), QStringLiteral("all"));
+                for (const auto &cv : chips) {
+                    const QJsonObject c = cv.toObject();
+                    const int r = table->rowCount();
+                    table->insertRow(r);
+                    const QString app = c.value("app").toString(), state = c.value("state").toString();
+                    auto fw = [&](const char *k) { const QString x = c.value(k).toString(); return x.isEmpty() ? QStringLiteral("—") : x == app ? tr("%1 (the same)").arg(x) : x; };
+                    const QStringList cols{placeName(c.value("chip").toString()), c.value("loader").toString().isEmpty() ? tr("does not answer") : c.value("loader").toString(),
+                                           app.isEmpty() ? tr("none") : app, fw("fw_a"), fw("fw_b"),
+                                           c.value("write").toString() == "full" ? tr("%1 · debug port: whole flash can be written").arg(c.value("kind").toString()) : c.value("kind").toString()};
+                    for (int i = 0; i < cols.size(); i++) {
+                        auto *it = new QTableWidgetItem(cols[i]);
+                        if (!state.isEmpty())
+                            it->setToolTip(state);
+                        table->setItem(r, i, it);
+                    }
+                    scope->addItem(placeName(c.value("chip").toString()), c.value("chip").toString());
+                }
+                table->resizeColumnsToContents();
+                const int k = scope->findData(keep);
+                scope->setCurrentIndex(k < 0 ? 0 : k);
+                enable();
+                log->appendPlainText(tr("Controller chips: %1").arg(chips.isEmpty() ? tr("none answered") : QString()));
+                for (const auto &cv : chips) {
+                    const QJsonObject c = cv.toObject();
+                    log->appendPlainText(QStringLiteral("  %1: loader %2, program %3").arg(c.value("chip").toString(), c.value("loader").toString(), c.value("app").toString()));
+                }
+                if (!pendingAuto.isEmpty() && autoRestore) {
+                    if (chips.isEmpty()) {
+                        pendingAuto.clear();
+                        status->setText(tr("<b>No chip answered.</b> The board must be in the printer and the printer switched on; then \"Ask the chips again\" and choose a source below."));
+                    } else {
+                        QTimer::singleShot(0, &d, [&] { autoRestore(); });
+                    }
+                }
+            });
+        };
+        connect(table, &QTableWidget::itemSelectionChanged, &d, [&] {
+            const int r = table->currentRow();
+            if (r >= 0 && r + 1 < scope->count())
+                scope->setCurrentIndex(r + 1);
+        });
+        connect(scope, &QComboBox::currentIndexChanged, &d, [&] { enable(); });
+        connect(rescan, &QPushButton::clicked, &d, [&] { scan(); });
+        connect(pick, &QPushButton::clicked, &d, [&] {
+            const QString p = QFileDialog::getExistingDirectory(&d, tr("Folder for chip backups"), QDir(folder).exists() ? folder : docs);
+            if (p.isEmpty())
+                return;
+            folder = p;
+            settings.setValue("chips/folder", folder);
+            enable();
+        });
+        connect(backup, &QPushButton::clicked, &d, [&] {
+            if (!QDir().mkpath(folder)) {
+                status->setText(tr("<b>The folder %1 cannot be created.</b>").arg(QDir::toNativeSeparators(folder).toHtmlEscaped()));
+                return;
+            }
+            const QByteArray c = scope->currentData().toString().toUtf8(), f = folder.toUtf8();
+            run(tr("Backing up"), [c, f] { return takeJson(nocry_mcu_json("backup", c.constData(), f.constData(), nullptr, nullptr, 0)); }, [&](const QJsonObject &o) {
+                QStringList lines;
+                for (const auto &sv : o.value("saved").toArray()) {
+                    const QJsonObject k = sv.toObject();
+                    lines << tr("%1: boot loader %2, program %3%4").arg(k.value("chip").toString(), k.value("loader").toString(),
+                                                                         k.value("app").toString().isEmpty() ? tr("none") : k.value("app").toString(),
+                                                                         k.value("unchanged").toBool() ? tr(" (already there, identical)") : QString());
+                    if (!k.value("program").toString().isEmpty())
+                        lines << QStringLiteral("    ") + QFileInfo(k.value("program").toString()).fileName() + tr("  — program, Creality's format");
+                    lines << QStringLiteral("    ") + QFileInfo(k.value("full").toString()).fileName() + tr("  — whole flash, boot loader included");
+                }
+                for (const QString &l : lines)
+                    log->appendPlainText(l);
+                status->setText(tr("<b>Backed up to %1.</b>").arg(QDir::toNativeSeparators(folder).toHtmlEscaped()));
+                QMessageBox::information(&d, tr("Controller Chips"), tr("Backed up to %1:\n\n%2").arg(QDir::toNativeSeparators(folder), lines.join('\n')));
+            });
+        });
+
+        // a restore: first what would be written (nothing is), then the question, then the write
+        auto planText = [&](const QJsonArray &items, bool done) {
+            QStringList lines;
+            for (const auto &iv : items) {
+                const QJsonObject i = iv.toObject();
+                const QString c = i.value("chip").toString(), have = i.value("have").toString().isEmpty() ? tr("no program") : i.value("have").toString();
+                if (done && !i.value("result").toString().isEmpty()) {
+                    lines << (i.value("failed").toBool() ? tr("%1: FAILED: %2").arg(c, i.value("result").toString()) : i.value("result").toString());
+                    if (!i.value("saved").toString().isEmpty())
+                        lines << tr("    as it was: %1").arg(QDir::toNativeSeparators(i.value("saved").toString()));
+                } else if (!i.value("note").toString().isEmpty()) {
+                    lines << tr("%1: not written: %2").arg(c, i.value("note").toString());
+                } else if (done) {
+                    lines << tr("%1: not written (stopped after the failure above)").arg(c);
+                } else {
+                    lines << tr("%1: holds %2. To be written: %3, %4\n    from %5").arg(c, have, i.value("app").toString().isEmpty() ? tr("an image without program") : i.value("app").toString(),
+                                                                                         i.value("whole").toBool() ? tr("the whole flash with boot loader, over the debug port") : tr("the program, through the chip's loader"),
+                                                                                         i.value("origin").toString());
+                }
+            }
+            return lines;
+        };
+        auto restore = [&](const QString &what, const QByteArray &verb, const QByteArray &path, const QByteArray &option) {
+            const QByteArray c = scope->currentData().toString().toUtf8();
+            const int noSave = saveFirst->isChecked() ? 0 : 2;
+            run(tr("Looking at %1").arg(what), [=] { return takeJson(nocry_mcu_json(verb.constData(), c.constData(), path.isEmpty() ? nullptr : path.constData(), option.isEmpty() ? nullptr : option.constData(), nullptr, noSave)); },
+                [&, what, verb, path, option, c, noSave](const QJsonObject &plan) {
+                    const QJsonArray items = plan.value("items").toArray();
+                    int n = 0;
+                    for (const auto &iv : items)
+                        n += iv.toObject().value("note").toString().isEmpty();
+                    if (!n) {
+                        QMessageBox::information(&d, tr("Controller Chips"), tr("Nothing to write from %1:\n\n%2\n\nOther sources are below: a backup folder, a file, a Creality firmware file, the firmware on the board.").arg(what, planText(items, false).join('\n')));
+                        return;
+                    }
+                    QMessageBox box(QMessageBox::Warning, tr("Controller Chips"), tr("Write %n chip(s) from %1?", nullptr, n).arg(what), QMessageBox::Cancel, &d);
+                    box.setInformativeText(planText(items, false).join(QStringLiteral("\n\n")) + QStringLiteral("\n\n") +
+                                           (noSave ? tr("The chips' flash is NOT saved first.") : tr("Each chip's flash is saved to %1 first.").arg(QDir::toNativeSeparators(folder))) + QLatin1Char(' ') +
+                                           tr("Do not switch the printer off while a chip is written: a chip whose write is cut short does not work until it is written again."));
+                    auto *go = box.addButton(tr("Write"), QMessageBox::DestructiveRole);
+                    box.setDefaultButton(QMessageBox::Cancel);
+                    box.exec();
+                    if (box.clickedButton() != go)
+                        return;
+                    if (!noSave)
+                        QDir().mkpath(folder);
+                    const QByteArray f = folder.toUtf8();
+                    run(tr("Writing the chips"), [=] { return takeJson(nocry_mcu_json(verb.constData(), c.constData(), path.isEmpty() ? nullptr : path.constData(), option.isEmpty() ? nullptr : option.constData(), f.constData(), 1 | noSave)); },
+                        [&](const QJsonObject &o) {
+                            const QJsonArray done = o.value("items").toArray();
+                            bool failed = false;
+                            for (const auto &iv : done)
+                                failed |= iv.toObject().value("failed").toBool();
+                            const QStringList lines = planText(done, true);
+                            for (const QString &l : lines)
+                                log->appendPlainText(l);
+                            QMessageBox(failed ? QMessageBox::Critical : QMessageBox::Information, tr("Controller Chips"), lines.join(QStringLiteral("\n\n")), QMessageBox::Ok, &d).exec();
+                            scan();
+                        });
+                });
+        };
+        autoRestore = [&] {
+            const QString p = pendingAuto;
+            pendingAuto.clear();
+            scope->setCurrentIndex(0);      // all chips
+            restore(autoLabel.isEmpty() ? QDir::toNativeSeparators(p) : autoLabel, "restore", p.toUtf8(), QByteArray());
+        };
+        connect(fromFolder, &QPushButton::clicked, &d, [&] {
+            const QString p = QFileDialog::getExistingDirectory(&d, tr("Folder with chip backups"), QDir(folder).exists() ? folder : docs);
+            if (!p.isEmpty())
+                restore(QDir::toNativeSeparators(p), "restore", p.toUtf8(), QByteArray());
+        });
+        connect(fromFile, &QPushButton::clicked, &d, [&] {
+            if (scope->currentData().toString() == QLatin1String("all")) {
+                status->setText(tr("<b>A file is for one chip.</b> Choose the chip under \"Work on\", or restore from a folder."));
+                return;
+            }
+            const QString p = QFileDialog::getOpenFileName(&d, tr("Whole image or program for %1").arg(scope->currentText()), QDir(folder).exists() ? folder : docs, tr("Chip files (*.bin);;All files (*)"));
+            if (!p.isEmpty())
+                restore(QFileInfo(p).fileName(), "restore", p.toUtf8(), QByteArray());
+        });
+        connect(fromFw, &QPushButton::clicked, &d, [&] {
+            const QString p = QFileDialog::getOpenFileName(&d, tr("Creality firmware file"), settings.value("chips/firmware", docs).toString(), tr("Creality firmware (*.img *.ingenic);;All files (*)"));
+            if (p.isEmpty())
+                return;
+            settings.setValue("chips/firmware", QFileInfo(p).absolutePath());
+            restore(QFileInfo(p).fileName(), "restore", p.toUtf8(), QByteArray());
+        });
+        connect(slotA, &QAction::triggered, &d, [&] { restore(tr("the firmware in slot A"), "firmware", QByteArray(), "a"); });
+        connect(slotB, &QAction::triggered, &d, [&] { restore(tr("the firmware in slot B"), "firmware", QByteArray(), "b"); });
+        connect(undo, &QPushButton::clicked, &d, [&] {
+            const QString c = scope->currentData().toString();
+            QMessageBox box(QMessageBox::Warning, tr("Controller Chips"), tr("Put %1 back as it was before its last write?").arg(c), QMessageBox::Cancel, &d);
+            box.setInformativeText(tr("The board keeps what it saved before the last write of a chip until it restarts. That image is written back. Do not switch the printer off meanwhile."));
+            auto *go = box.addButton(tr("Write"), QMessageBox::DestructiveRole);
+            box.setDefaultButton(QMessageBox::Cancel);
+            box.exec();
+            if (box.clickedButton() != go)
+                return;
+            const QByteArray cb = c.toUtf8();
+            run(tr("Writing %1").arg(c), [cb] { return takeJson(nocry_mcu_json("undo", cb.constData(), nullptr, nullptr, nullptr, 1)); }, [&](const QJsonObject &o) {
+                log->appendPlainText(o.value("message").toString());
+                QMessageBox::information(&d, tr("Controller Chips"), o.value("message").toString());
+                scan();
+            });
+        });
+        enable();
+        d.resize(880, 660);
+        if (!noDevice())
+            QTimer::singleShot(0, &d, [&] { scan(); });
+        d.exec();
+    }
+
     void chooseBoardTools()
     {
         if (busy)
@@ -2007,6 +2367,7 @@ private:
         pictureButton->setEnabled(ok && parts->rowCount() > 0);
         rescueButton->setEnabled(ok && parts->rowCount() > 0);
         boardToolsButton->setEnabled(ok);
+        chipsButton->setEnabled(ok);
         eraseAllButton->setEnabled(ok);
     }
 
@@ -2700,6 +3061,8 @@ private:
                 adb = tr("ADB: ready");
             else if (!shell.value("adb_installed").toBool())
                 adb = tr("ADB: adb not installed");
+            else if (shell.value("adb_state").toString() == "held")
+                adb = tr("ADB: held by another adb server");
             else if (!shell.value("adb_state").toString().isEmpty())
                 adb = tr("ADB: board detected, state %1").arg(shell.value("adb_state").toString());
             else
@@ -2819,6 +3182,11 @@ private:
             command(adbCmd);
         } else if (!shell.value("adb_installed").toBool()) {
             para(tr("adb is not installed. %1 Then press Refresh in the main window and run:").arg(adbInstall));
+            command(adbCmd);
+        } else if (shell.value("adb_state").toString() == "held") {
+            para(tr("The board's ADB interface is open in another program, and the adb server does not list the board: a second adb server on this computer "
+                    "(one started on another port, by an emulator setup for example) has taken it. Stop that server or have it release the board, then run "
+                    "<code>adb kill-server</code> and press Refresh. The command will be:"));
             command(adbCmd);
         } else {
             para(tr("adb is installed but does not list the board as ready%1. Unplug and reconnect the board, or press Refresh. The command will be:")
@@ -3065,7 +3433,7 @@ private:
     QString pendingModel, pendingBoard;
     int pendingPicture = 2;     // boot logo choice for the install under way (see nocry_install3_json)
     QWidget *udevBanner = nullptr;
-    QPushButton *partBackupButton, *partRestoreButton, *partEraseButton, *identityButton, *eraseAllButton, *loaderButton, *pictureButton, *rescueButton, *boardToolsButton;
+    QPushButton *partBackupButton, *partRestoreButton, *partEraseButton, *identityButton, *eraseAllButton, *loaderButton, *pictureButton, *rescueButton, *boardToolsButton, *chipsButton;
     QJsonObject shell;
     QPushButton *readButton, *backupButton, *installButton, *switchButton, *resetButton, *restoreButton, *cancelButton;
     QString modelId;
@@ -3109,6 +3477,18 @@ int main(int argc, char **argv)
     Window w;
     w.show();
     const QStringList args = app.arguments();
+    // --selftest-chips out.png: open the Controller Chips dialog, save a picture of it, quit
+    const int sc = args.indexOf("--selftest-chips");
+    if (sc >= 0 && sc + 1 < args.size()) {
+        const QString out = args[sc + 1];
+        QTimer::singleShot(400, [&w] { w.chooseChips(); });
+        QTimer::singleShot(6000, [out] {
+            for (QWidget *t : QApplication::topLevelWidgets())
+                if (t->isVisible() && qobject_cast<QDialog *>(t))
+                    t->grab().save(out);
+            QApplication::exit(0);
+        });
+    }
     const int st = args.indexOf("--selftest");   // --selftest out.png: read the device, save a screenshot, quit
     if (st > 0 && st + 1 < args.size()) {
         const QString out = args[st + 1];

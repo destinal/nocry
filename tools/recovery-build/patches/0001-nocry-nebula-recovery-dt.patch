@@ -404,10 +404,10 @@ index 036492a73..be9a421a5 100644
  
 diff --git a/module_drivers/dts/x2000/nocry_k1_rescue.dts b/module_drivers/dts/x2000/nocry_k1_rescue.dts
 new file mode 100644
-index 000000000..980f1e3ec
+index 000000000..32c5ec572
 --- /dev/null
 +++ b/module_drivers/dts/x2000/nocry_k1_rescue.dts
-@@ -0,0 +1,164 @@
+@@ -0,0 +1,182 @@
 +/*
 + * nocry-rescue for the K1 family (K1, K1 Max, K1C before 2025, K1 SE, Ender-3 V3 ...): the nocry
 + * recovery device tree plus what a touchscreen recovery needs, with the K1 mainboard's pins as
@@ -541,6 +541,24 @@ index 000000000..980f1e3ec
 +	pinctrl-names = "default";
 +	pinctrl-0 = <&i2c4_pc>;
 +	clock-frequency = <400000>;
++};
++
++/* The K1 Max's network socket (RTL8201F, RMII, reset PC05). As Creality's own system sets the
++ * controller up (soc_mac_driver.sh: mac0_enable_crystal_clk=1, reset 200 ms): the PHY's crystal is
++ * the 50 MHz reference, so the processor's clock output PC01 (mac0_phy_clk) is NOT switched to the
++ * controller; k1-debian's creality_k1.dts does switch it, which would drive against the crystal if
++ * the pin is wired. A K1 without the socket has no PHY to find. */
++&mac0 {
++	pinctrl-names = "default", "reset";
++	pinctrl-0 = <&mac0_rmii_p0_normal>, <&mac0_rmii_p1_normal>;
++	pinctrl-1 = <&mac0_rmii_p0_rst>, <&mac0_rmii_p1_normal>;
++	status = "okay";
++	ingenic,rst-gpio = <&gpc 5 GPIO_ACTIVE_LOW INGENIC_GPIO_NOBIAS>;
++	ingenic,rst-ms = <200>;
++	ingenic,rst-delay-ms = <15>;
++	ingenic,mac-mode = <RMII>;
++	ingenic,mode-reg = <0xb00000e4>;
++	ingenic,phy-clk-freq = <50000000>;
 +};
 +
 +&msc1 {

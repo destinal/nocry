@@ -32,14 +32,14 @@ apply() {
     # nocry over the network. The pairing code is nocry-netd's while it runs; without it the
     # web pages still need one.
     if on lan; then
-        running nocry-netd || { nocry-netd --code-file $CODE 2>/dev/console & }
+        running nocry-netd || { nocry-netd --code-file $CODE </dev/null >/dev/null 2>/dev/console & }   # nothing of the caller's kept open: an adb shell would wait for it
     else
         running nocry-netd && killall nocry-netd 2>/dev/null
         [ -s $CODE ] || { tr -dc 0-9 < /dev/urandom | head -c 6 > $CODE.new && mv $CODE.new $CODE; }
     fi
     # adb: nocry-adbd listens on 127.0.0.1:5554 only; the relay opens it on 5555
     if on adb; then
-        running nocry-relay || { nocry-relay 5555 5554 >/dev/null 2>&1 & }
+        running nocry-relay || { nocry-relay 5555 5554 </dev/null >/dev/null 2>&1 & }
     else
         running nocry-relay && killall nocry-relay 2>/dev/null
     fi
