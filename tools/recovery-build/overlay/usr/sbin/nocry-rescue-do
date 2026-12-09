@@ -1079,8 +1079,9 @@ case "$1" in
     [ -x /usr/sbin/nocry ] || exit 1
     if [ "$2" = refresh ]; then clock; /usr/sbin/nocry catalog --refresh >/dev/null 2>$RUN/nocry-list.err || { tail -1 $RUN/nocry-list.err | sed 's/^Error: //' >&2; exit 1; }; fi
     # for this board: its own printer type, and NebulaOS where that is made for it
-    model=$(status | sed -n 's/^model=//p')
-    case "$model" in "Nebula Pad") key=NEBULA ;; *) key=$model ;; esac
+    st=$(status); model=$(echo "$st" | sed -n 's/^model=//p'); board=$(echo "$st" | sed -n 's/^mainboard=//p')
+    # the catalog lists the K1 family under one board id (CR4CU220812S11, "K1 series"), not by model name
+    case "$board" in CR4CU220812S1*) key=CR4CU220812S11 ;; *) case "$model" in "Nebula Pad") key=NEBULA ;; *) key=$model ;; esac ;; esac
     /usr/sbin/nocry catalog --tsv 2>/dev/null | awk -F '\t' -v k="$key" '$1 == k || ($1 == "NEBULAOS" && (k == "F005" || k == "NEBULA"))' ;;
   fw-fetch)
     case "$4" in keep|slot) ;; *) echo "usage: nocry-rescue-do fw-fetch KEY VERSION keep|slot" >&2; exit 2 ;; esac
