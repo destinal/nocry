@@ -94,5 +94,6 @@ else:
     except Exception as e:
         print("could not ask Klipper:", e)
 print("\nRead: 0xe5 at 0x00 = an ADXL345 that answers (then 2119 was a passing fault);"
-      "\n      0x44 at 0x0f = a LIS2DW12 accelerometer, which this tool head program cannot drive;"
+      "\n      0x44 at 0x0f = a LIS2DW12 accelerometer: error 2119 then means the tool head program has no"
+      "\n                     LIS2DW12 driver (Creality's Ender-5 Max one, noz0_005_000, has none);"
       "\n      0x00 or 0xff at both = no answer: cable, connector or the accelerometer itself.")
